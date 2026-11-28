@@ -1004,7 +1004,10 @@ export class ChannelObject extends DurableObject<Env> {
   private statisticsWindowAlarmQueue: Promise<void> = Promise.resolve();
   private statisticsWordCounts = new Map<string, BufferedStatisticsWordCount>();
   // ponytail: The per-window map caps at 50,000 chatter-word pairs; pairs past the cap keep normal counting behavior.
-  private statisticsWordSeenByChatter = new Map<string, Set<string>>();
+  private statisticsWordSeenByWindow = new Map<number, {
+    byChatter: Map<string, Set<string>>;
+    pairCount: number;
+  }>();
   private statisticsWordSeenWindowStart: number | null = null;
   private statisticsWordSeenPairCount = 0;
   private statisticsWordIngestSettingsCache: {
@@ -1012,6 +1015,7 @@ export class ChannelObject extends DurableObject<Env> {
     cachedAt: number;
   } | null = null;
   private statisticsWordIngestSettingsInstalled: StatisticsWordIngestSettings | null = null;
+  private statisticsWordIngestSettingsReadFailureLogged = false;
   private statisticsWordIngestSettingsGeneration = 0;
   private statisticsWordIngestSettingsRead: {
     generation: number;
@@ -5550,6 +5554,27 @@ export class ChannelObject extends DurableObject<Env> {
     };
   }
 
+  private async awaitStatisticsWordIngestSettingsRead(
+    promise: Promise<StatisticsWordIngestSettings>,
+    generation: number,
+  ): Promise<StatisticsWordIngestSettings | null> {
+    try {
+      const settings = await promise;
+      return generation === this.statisticsWordIngestSettingsGeneration ? settings : null;
+    } catch (error: unknown) {
+      if (generation !== this.statisticsWordIngestSettingsGeneration) return null;
+      if (!this.statisticsWordIngestSettingsReadFailureLogged) {
+        this.statisticsWordIngestSettingsReadFailureLogged = true;
+        console.error("Statistics word ingest settings read failed.", {
+          channelId: this.ownChannelId(),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (this.statisticsWordIngestSettingsInstalled !== null) return this.statisticsWordIngestSettingsInstalled;
+      throw error;
+    }
+  }
+
   /** Reads once per DO instance until expiry; the statistics settings-save hook remains the fast refresh path. */
   private async readStatisticsWordIngestSettings(): Promise<StatisticsWordIngestSettings> {
     for (;;) {
@@ -5560,8 +5585,8 @@ export class ChannelObject extends DurableObject<Env> {
       const generation = this.statisticsWordIngestSettingsGeneration;
       const pendingRead = this.statisticsWordIngestSettingsRead;
       if (pendingRead?.generation === generation) {
-        const settings = await pendingRead.promise;
-        if (generation === this.statisticsWordIngestSettingsGeneration) return settings;
+        const settings = await this.awaitStatisticsWordIngestSettingsRead(pendingRead.promise, generation);
+        if (settings !== null) return settings;
         continue;
       }
       const channelId = this.ownChannelId();
@@ -5591,14 +5616,15 @@ export class ChannelObject extends DurableObject<Env> {
           }
           this.statisticsWordIngestSettingsInstalled = ingestSettings;
           this.statisticsWordIngestSettingsCache = { settings: ingestSettings, cachedAt: Date.now() };
+          this.statisticsWordIngestSettingsReadFailureLogged = false;
         }
         return ingestSettings;
       })();
       const read = { generation, promise };
       this.statisticsWordIngestSettingsRead = read;
       try {
-        const settings = await promise;
-        if (generation === this.statisticsWordIngestSettingsGeneration) return settings;
+        const settings = await this.awaitStatisticsWordIngestSettingsRead(promise, generation);
+        if (settings !== null) return settings;
       } finally {
         if (this.statisticsWordIngestSettingsRead === read) this.statisticsWordIngestSettingsRead = null;
       }
@@ -5606,7 +5632,7 @@ export class ChannelObject extends DurableObject<Env> {
   }
 
   private clearStatisticsWordSeen(): void {
-    this.statisticsWordSeenByChatter.clear();
+    this.statisticsWordSeenByWindow.clear();
     this.statisticsWordSeenWindowStart = null;
     this.statisticsWordSeenPairCount = 0;
   }
@@ -5614,11 +5640,21 @@ export class ChannelObject extends DurableObject<Env> {
   private rotateStatisticsWordSeenWindow(windowStart: number): boolean {
     if (!Number.isSafeInteger(windowStart)) return false;
     const activeWindowStart = this.statisticsWordSeenWindowStart;
-    if (activeWindowStart !== null && windowStart < activeWindowStart) return false;
-    if (activeWindowStart === windowStart) return true;
-    this.statisticsWordSeenByChatter.clear();
-    this.statisticsWordSeenWindowStart = windowStart;
-    this.statisticsWordSeenPairCount = 0;
+    // Older messages still count in their statistics bucket, but no longer have retained dedup state.
+    if (activeWindowStart !== null && windowStart < activeWindowStart - STATISTICS_WINDOW_MILLISECONDS) return false;
+    if (activeWindowStart === null || windowStart > activeWindowStart) {
+      this.statisticsWordSeenWindowStart = windowStart;
+      const earliestRetainedWindow = windowStart - STATISTICS_WINDOW_MILLISECONDS;
+      for (const [seenWindowStart, seenWindow] of this.statisticsWordSeenByWindow) {
+        if (seenWindowStart < earliestRetainedWindow) {
+          this.statisticsWordSeenByWindow.delete(seenWindowStart);
+          this.statisticsWordSeenPairCount -= seenWindow.pairCount;
+        }
+      }
+    }
+    if (!this.statisticsWordSeenByWindow.has(windowStart)) {
+      this.statisticsWordSeenByWindow.set(windowStart, { byChatter: new Map(), pairCount: 0 });
+    }
     return true;
   }
 
@@ -5850,12 +5886,16 @@ export class ChannelObject extends DurableObject<Env> {
 
     if (textFragments.length === 0) return [];
     const details = tokenizeStatisticsWordDetails(textFragments);
-    // ponytail: late messages from a past window count without once-per-person deduplication.
+    // ponytail: retain at most 50,000 chatter-word pairs across the active and previous windows.
+    // Continue counting normally when the cap is reached.
     const trackedChatterId = countWordsOncePerPerson && canUseSeenState &&
       typeof chatterUserId === "string" && chatterUserId.length > 0
       ? chatterUserId
       : null;
-    const seenWords = trackedChatterId === null ? undefined : this.statisticsWordSeenByChatter.get(trackedChatterId);
+    const seenWindow = trackedChatterId === null ? undefined : this.statisticsWordSeenByWindow.get(windowStart);
+    const seenWords = trackedChatterId === null || seenWindow === undefined
+      ? undefined
+      : seenWindow.byChatter.get(trackedChatterId);
     const counts = new Map([...details]
       .filter(([word]) => seenWords?.has(word) !== true)
       .map(([word, token]) => [word, token.count]));
@@ -5903,15 +5943,17 @@ export class ChannelObject extends DurableObject<Env> {
         });
       }
       bufferedWords.add(word);
-      if (trackedChatterId !== null && this.statisticsWordSeenPairCount < STATISTICS_WORD_CHATTER_SEEN_PAIR_LIMIT) {
-        let chatterWords = this.statisticsWordSeenByChatter.get(trackedChatterId);
+      if (trackedChatterId !== null && seenWindow !== undefined &&
+          this.statisticsWordSeenPairCount < STATISTICS_WORD_CHATTER_SEEN_PAIR_LIMIT) {
+        let chatterWords = seenWindow.byChatter.get(trackedChatterId);
         if (chatterWords === undefined) {
           chatterWords = new Set<string>();
-          this.statisticsWordSeenByChatter.set(trackedChatterId, chatterWords);
+          seenWindow.byChatter.set(trackedChatterId, chatterWords);
         }
         if (!chatterWords.has(word)) {
           chatterWords.add(word);
           this.statisticsWordSeenPairCount += 1;
+          seenWindow.pairCount += 1;
         }
       }
     }

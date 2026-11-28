@@ -62,6 +62,10 @@ interface StatisticsWordObject {
     streamWord: { word: string; displayWord: string; count: number; lastSeenAt: string } | null;
     bufferedWord: { word: string; displayWord: string; count: number; lastSeenAt: string } | null;
   }>;
+  readStatisticsWindow(windowStart: string): Promise<{
+    messages: number;
+    emotes: number;
+  } | null>;
   markStatisticsWordStreamEnded(streamId: string, endedAt: string): Promise<void>;
   listMergeableStatisticsWordBuckets(
     streamState: "online" | "offline" | "unknown",
@@ -864,7 +868,7 @@ describe("statistics windows in the channel object", () => {
     });
   });
 
-  it("keeps the active window's seen words when messages arrive out of order", async () => {
+  it("deduplicates repeated late messages in the previous window", async () => {
     const channelId = `statistics-word-late-window-${crypto.randomUUID()}`;
     await insertPointChannel(channelId);
     await worker.DB.prepare(
@@ -872,8 +876,8 @@ describe("statistics windows in the channel object", () => {
     ).bind(channelId, JSON.stringify(statisticsSettingsSchema.parse({ countWordsOncePerPerson: true }))).run();
     const object = statisticsObject(channelId) as unknown as StatisticsWordObject;
     const streamId = `word-stream-late-window-${crypto.randomUUID()}`;
-    const olderWindow = currentWindowStart() - 2 * WINDOW_MS;
-    const activeWindow = olderWindow + WINDOW_MS;
+    const activeWindow = currentWindowStart();
+    const previousWindow = activeWindow - WINDOW_MS;
     const record = (windowStart: number): Promise<number> => object.recordChatActivity("fictional-viewer-anna", false, {
       windowStart: iso(windowStart),
       receivedAt: iso(windowStart + 30_000),
@@ -883,10 +887,65 @@ describe("statistics windows in the channel object", () => {
       chatterUserId: "fictional-viewer-anna",
     });
 
+    await record(previousWindow);
     await record(activeWindow);
-    await record(olderWindow);
-    await record(activeWindow);
+    await record(previousWindow);
+    await record(previousWindow);
 
+    await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
+      words: [{ word: "repeatword", count: 2 }],
+    });
+  });
+
+  it("caps once-per-person state at 50,000 pairs across retained windows", async () => {
+    const channelId = `statistics-word-seen-bound-${crypto.randomUUID()}`;
+    await insertPointChannel(channelId);
+    await worker.DB.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'statistics', 1, ?, 1)",
+    ).bind(channelId, JSON.stringify(statisticsSettingsSchema.parse({ countWordsOncePerPerson: true }))).run();
+    const stub = statisticsObject(channelId);
+    const activeWindow = currentWindowStart();
+    const previousWords = new Set(Array.from({ length: 49_999 }, (_, index) => `seedword${String(index)}`));
+    await runInDurableObject(stub, (durableObject) => {
+      const state = durableObject as unknown as {
+        statisticsWordSeenByWindow: Map<number, {
+          byChatter: Map<string, Set<string>>;
+          pairCount: number;
+        }>;
+        statisticsWordSeenWindowStart: number | null;
+        statisticsWordSeenPairCount: number;
+      };
+      state.statisticsWordSeenWindowStart = activeWindow;
+      state.statisticsWordSeenByWindow = new Map([
+        [activeWindow - WINDOW_MS, {
+          byChatter: new Map([["fictional-viewer-anna", previousWords]]),
+          pairCount: previousWords.size,
+        }],
+        [activeWindow, {
+          byChatter: new Map([["fictional-viewer-ben", new Set(["activeword"])]]),
+          pairCount: 1,
+        }],
+      ]);
+      state.statisticsWordSeenPairCount = 50_000;
+    });
+
+    const object = stub as unknown as StatisticsWordObject;
+    const streamId = `word-stream-seen-bound-${crypto.randomUUID()}`;
+    const record = (): Promise<number> => object.recordChatActivity("fictional-viewer-anna", false, {
+      windowStart: iso(activeWindow),
+      receivedAt: iso(activeWindow + 30_000),
+      emotes: 0,
+      streamId,
+      textFragments: ["repeatword"],
+      chatterUserId: "fictional-viewer-anna",
+    });
+
+    await record();
+    await record();
+
+    await runInDurableObject(stub, (durableObject) => {
+      expect((durableObject as unknown as { statisticsWordSeenPairCount: number }).statisticsWordSeenPairCount).toBe(50_000);
+    });
     await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
       words: [{ word: "repeatword", count: 2 }],
     });
@@ -1047,6 +1106,90 @@ describe("statistics windows in the channel object", () => {
       expect(ingestSettingsReadCount()).toBe(2);
       const counts = await object.readStatisticsWordStreamCounts(streamId);
       expect(counts?.words.find(({ word }) => word === "repeatword")?.count).toBe(4);
+    });
+  });
+
+  it("uses installed settings after a TTL read failure and retries on the next message", async () => {
+    const channelId = `statistics-word-ingest-ttl-recovery-${crypto.randomUUID()}`;
+    await insertPointChannel(channelId);
+    const settings = (excludedLogins: string[]): string =>
+      JSON.stringify(statisticsSettingsSchema.parse({ excludedLogins }));
+    await worker.DB.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'statistics', 1, ?, 1)",
+    ).bind(channelId, settings(["fictional_viewer_anna"])).run();
+    const stub = statisticsObject(channelId);
+    await runInDurableObject(stub, async (durableObject) => {
+      const object = durableObject as unknown as {
+        env: Env;
+        recordChatActivity: StatisticsWordObject["recordChatActivity"];
+        readStatisticsWordStreamCounts(streamId: string): Promise<{
+          words: readonly { word: string; count: number }[];
+        } | null>;
+        readStatisticsWindow(windowStart: string): Promise<{ messages: number; emotes: number } | null>;
+      };
+      const database = object.env.DB;
+      const originalPrepare = database.prepare.bind(database);
+      let settingsReadFailuresRemaining = 0;
+      const settingsReadCount = vi.spyOn(database, "prepare").mockImplementation((sql) => {
+        const statement = originalPrepare(sql);
+        if (!sql.includes("SELECT settings FROM channel_modules")) return statement;
+        return new Proxy(statement, {
+          get(target, property) {
+            if (property !== "bind") return Reflect.get(target, property, target) as unknown;
+            return (...values: unknown[]) => {
+              const bound = target.bind(...values);
+              const originalFirst = bound.first.bind(bound);
+              return new Proxy(bound, {
+                get(boundTarget, boundProperty) {
+                  if (boundProperty !== "first") return Reflect.get(boundTarget, boundProperty, boundTarget) as unknown;
+                  return async () => {
+                    if (settingsReadFailuresRemaining > 0) {
+                      settingsReadFailuresRemaining -= 1;
+                      throw new Error("temporary settings read failure");
+                    }
+                    return originalFirst();
+                  };
+                },
+              });
+            };
+          },
+        });
+      });
+      const loggedErrors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const streamId = `word-stream-ingest-ttl-recovery-${crypto.randomUUID()}`;
+      const windowStart = currentWindowStart();
+      const receivedAt = iso(windowStart + 30_000);
+      const record = (word: string, emotes: number): Promise<number> => object.recordChatActivity("fictional-viewer-anna", false, {
+        windowStart: iso(windowStart),
+        receivedAt,
+        emotes,
+        streamId,
+        textFragments: [word],
+        chatterUserId: "fictional-viewer-anna",
+        chatterUserLogin: "fictional_viewer_anna",
+      });
+
+      await record("warmword", 1);
+      await database.prepare("UPDATE channel_modules SET settings = ?, revision = revision + 1 WHERE channel_id = ? AND module_id = 'statistics'")
+        .bind(settings([]), channelId).run();
+      vi.setSystemTime(TEST_NOW + 60_001);
+      settingsReadFailuresRemaining = 1;
+
+      await expect(record("repeatword", 2)).resolves.toBe(2);
+      await expect(object.readStatisticsWindow(iso(windowStart))).resolves.toMatchObject({ messages: 2, emotes: 3 });
+      expect(loggedErrors.mock.calls.filter(([message]) => String(message).includes("Statistics word ingest settings read failed.")).length)
+        .toBe(1);
+
+      await record("repeatword", 2);
+      await record("repeatword", 2);
+
+      expect(settingsReadCount.mock.calls.filter(([sql]) =>
+        sql.includes("SELECT settings FROM channel_modules")
+      )).toHaveLength(3);
+      await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
+        words: [{ word: "repeatword", count: 2 }],
+      });
+      await expect(object.readStatisticsWindow(iso(windowStart))).resolves.toMatchObject({ messages: 4, emotes: 7 });
     });
   });
 
