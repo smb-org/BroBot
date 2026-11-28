@@ -96,7 +96,10 @@ const installIssue438Mocks = async (page: Page, options: Issue438MockOptions = {
     }
     if (matchedChannelId !== undefined && path === `/api/channels/${matchedChannelId}/modules` && method === "GET") return route.fulfill(json({ modules: currentModules }));
     if (matchedChannelId !== undefined && /^\/api\/channels\/[^/]+\/modules\/[^/]+\/settings$/u.test(path) && method === "GET") {
-      return route.fulfill(json({ settings: {}, revision: 1, variables: [] }));
+      const adsCardSettings = path.endsWith("/modules/ads/settings")
+        ? { overlayCardsEnabled: false, overlayCardMarks: [5, 1], overlayCardText: "Werbung in {ads.minutes} Minuten.", breakOverCardEnabled: false, breakOverCardText: "Werbepause vorbei." }
+        : {};
+      return route.fulfill(json({ settings: adsCardSettings, revision: 1, variables: [] }));
     }
     if (matchedChannelId !== undefined && path.startsWith(`/api/channels/${matchedChannelId}/modules/`) && method === "PATCH") {
       const moduleId = path.split("/").at(-1) ?? "";

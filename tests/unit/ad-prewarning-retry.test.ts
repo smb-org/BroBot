@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const channelLanguageDatabase = {
+  prepare: () => ({ bind: () => ({ first: () => Promise.resolve(null) }) }),
+} as unknown as D1Database;
+
 const mocks = vi.hoisted(() => ({
   getChannelModuleForChannel: vi.fn(),
   moduleBroadcasterScopeState: vi.fn(),
@@ -40,7 +44,7 @@ describe("ad prewarning retry before chat POST", () => {
     const fetcher = vi.fn<typeof fetch>();
 
     await processAdPrewarning(
-      { DB: {} as D1Database, TWITCH_CLIENT_ID: "client", TWITCH_CLIENT_SECRET: "secret" },
+      { DB: channelLanguageDatabase, TWITCH_CLIENT_ID: "client", TWITCH_CLIENT_SECRET: "secret" },
       "kanal-a",
       Date.parse("2026-09-24T12:03:00.000Z"),
       "alarm-1",
@@ -97,7 +101,7 @@ describe("ad prewarning retry before chat POST", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };
@@ -170,7 +174,7 @@ describe("ad prewarning retry before chat POST", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };

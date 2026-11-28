@@ -16,6 +16,11 @@ const settings = {
   manual: "Manuell gestartete Werbung",
   leadSeconds: 60,
   prewarningText: "",
+  overlayCardsEnabled: false,
+  overlayCardMarks: [5, 1],
+  overlayCardText: "Werbung in {ads.minutes} Minuten",
+  breakOverCardEnabled: false,
+  breakOverCardText: "Werbepause vorbei",
 };
 const schedule: AdsScheduleResponse = {
   schedule: { nextAdAt: null, duration: null, lastAdAt: null, prerollFreeTime: null, snoozeCount: 2, snoozeRefreshAt: null },
@@ -144,7 +149,7 @@ describe("Ad settings editor declaration", () => {
     expect(allProperties).toContain("Aus");
     expect(allProperties).toContain("Vorlaufzeit");
     expect(within(properties[1] as HTMLElement).getByText("Vorwarnung")).toBeInTheDocument();
-    expect(within(properties[1] as HTMLElement).getByText("Aus")).toBeInTheDocument();
+    expect(within(properties[1] as HTMLElement).getAllByText("Aus").length).toBeGreaterThan(0);
     expect(document.querySelectorAll(".page-header__lock")).toHaveLength(1);
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();

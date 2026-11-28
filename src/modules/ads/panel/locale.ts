@@ -182,6 +182,32 @@ const editorCatalog: LocaleCatalog<SettingsEditorCatalog> = {
         variables: [{ name: "ads.seconds", description: "Verbleibende Sekunden bis zur Werbung", sample: "60" }],
       },
       prewarningTarget: { label: "Ziel der Vorwarnung", hint: "Wirkt nur während eines Shared Chats.", options: { all_chats: { label: "Alle Chats" }, source_only: { label: "Nur unser Chat" } } },
+      overlayCardsEnabled: { label: "Countdown-Karten", hint: "Zeigt vor der Werbepause Karten im Overlay." },
+      overlayCardMarks: {
+        label: "Vorlaufmarken", hint: "Wähle aus, wann die Karte vor der Werbepause erscheint.", invalidError: "Wähle mindestens eine Marke aus.",
+        options: {
+          "5": { label: "5 Min.", description: "5 Minuten vor der Werbepause" },
+          "4": { label: "4 Min.", description: "4 Minuten vor der Werbepause" },
+          "3": { label: "3 Min.", description: "3 Minuten vor der Werbepause" },
+          "2": { label: "2 Min.", description: "2 Minuten vor der Werbepause" },
+          "1": { label: "1 Min.", description: "1 Minute vor der Werbepause" },
+        },
+      },
+      overlayCardText: {
+        label: "Karten-Text", hint: "Text der Countdown-Karte im Overlay.", previewLabel: "Vorschau", requiredError: "Text fehlt",
+        invalidError: "Maximal 200 Zeichen.",
+        variables: [
+          { name: "ads.duration", description: "Dauer der Werbepause in Sekunden", sample: "90" },
+          { name: "ads.seconds", description: "Verbleibende Sekunden bis zur Werbepause", sample: "300" },
+          { name: "ads.minutes", description: "Minuten bis zur Werbepause", sample: "5" },
+        ],
+      },
+      breakOverCardEnabled: { label: "Karte nach der Werbepause", hint: "Zeigt eine Karte, wenn die Werbepause endet." },
+      breakOverCardText: {
+        label: "Text nach der Werbepause", hint: "Text der Karte am Ende der Werbepause.", previewLabel: "Vorschau", requiredError: "Text fehlt",
+        invalidError: "Maximal 200 Zeichen.",
+        variables: [{ name: "ads.duration", description: "Länge der Werbepause in Sekunden", sample: "90" }],
+      },
     },
   },
   en: {
@@ -221,6 +247,32 @@ const editorCatalog: LocaleCatalog<SettingsEditorCatalog> = {
         variables: [{ name: "ads.seconds", description: "Seconds remaining until the ad break", sample: "60" }],
       },
       prewarningTarget: { label: "Prewarning target", hint: "Only affects output during Shared Chat.", options: { all_chats: { label: "All chats" }, source_only: { label: "Only our chat" } } },
+      overlayCardsEnabled: { label: "Countdown cards", hint: "Shows overlay cards before a scheduled ad break." },
+      overlayCardMarks: {
+        label: "Lead marks", hint: "Choose when the card appears before the ad break.", invalidError: "Select at least one mark.",
+        options: {
+          "5": { label: "5 min", description: "5 minutes before the ad break" },
+          "4": { label: "4 min", description: "4 minutes before the ad break" },
+          "3": { label: "3 min", description: "3 minutes before the ad break" },
+          "2": { label: "2 min", description: "2 minutes before the ad break" },
+          "1": { label: "1 min", description: "1 minute before the ad break" },
+        },
+      },
+      overlayCardText: {
+        label: "Card text", hint: "Overlay countdown card text.", previewLabel: "Preview", requiredError: "Text missing",
+        invalidError: "Use 200 characters or fewer.",
+        variables: [
+          { name: "ads.duration", description: "Ad break duration in seconds", sample: "90" },
+          { name: "ads.seconds", description: "Seconds remaining until the ad break", sample: "300" },
+          { name: "ads.minutes", description: "Minutes until the ad break", sample: "5" },
+        ],
+      },
+      breakOverCardEnabled: { label: "Ad break over card", hint: "Shows a card when the ad break ends." },
+      breakOverCardText: {
+        label: "Ad break over text", hint: "Text shown when the ad break ends.", previewLabel: "Preview", requiredError: "Text missing",
+        invalidError: "Use 200 characters or fewer.",
+        variables: [{ name: "ads.duration", description: "Length of the ad break in seconds", sample: "90" }],
+      },
     },
   },
 };

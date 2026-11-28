@@ -21,7 +21,7 @@ import {
   realtimeRecipients,
 } from "../../realtime-contract";
 import { CHANNEL_ROLES, type ChannelRole, type EventCode } from "../../contracts/values";
-import { processAdPrewarning } from "../ad-prewarning";
+import { processAdPrewarning, type AdBreakOverAlarm } from "../ad-prewarning";
 import {
   claimTestMessageSend as claimTestMessageSendInStorage,
   releaseTestMessageSend as releaseTestMessageSendInStorage,
@@ -533,6 +533,7 @@ const SECURITY_DEADLINE_KEY = "security_round";
 const SECURITY_RETRY_KEY = "security_retry";
 const AD_PREWARNING_DEADLINE_KEY = "ad_prewarning";
 const AD_PREWARNING_SEND_CLAIM_KEY = "ads:prewarning_send_claim";
+const AD_BREAK_OVER_KEY = "ads:break_over_pending";
 const AD_SCHEDULE_CACHE_KEY = "ads:schedule";
 const AD_SCHEDULE_GENERATION_KEY = "ads:schedule_generation";
 const AD_PREWARNING_RECONCILED_KEY = "ads:prewarning_reconciled";
@@ -4353,7 +4354,7 @@ export class ChannelObject extends DurableObject<Env> {
       });
       if (change === null) return null;
       await this.notifyCommittedPanelResources();
-      if (reconcileAlarm) await this.reconcileAdPrewarning(schedule, grantedScopes);
+      if (reconcileAlarm) await this.reconcileAdPrewarning(schedule, grantedScopes, asOf);
       try {
         await writeAdCountdownState(this.env.DB, channelId, countdownState, asOf);
       } catch (error: unknown) {
@@ -4387,11 +4388,11 @@ export class ChannelObject extends DurableObject<Env> {
       // Read after entering the queue: an EventSub or Helix schedule save that
       // was queued first must be the value reconciled by this panel read.
       const cache = await this.getCachedAdSchedule();
-      if (cache !== null) await this.reconcileAdPrewarning(cache.schedule, grantedScopes);
+      if (cache !== null) await this.reconcileAdPrewarning(cache.schedule, grantedScopes, cache.asOf);
     });
   }
 
-  private async reconcileAdPrewarning(schedule: AdsSchedule, grantedScopes?: readonly string[]): Promise<void> {
+  private async reconcileAdPrewarning(schedule: AdsSchedule, grantedScopes?: readonly string[], asOf?: string): Promise<void> {
     const channelId = this.ownChannelId();
     if (channelId === null) return;
     const scheduler: AdPrewarningScheduler = {
@@ -4399,7 +4400,7 @@ export class ChannelObject extends DurableObject<Env> {
       clear: () => this.clearAdPrewarning(),
     };
     try {
-      await refreshAdPrewarningAlarm(this.env, channelId, schedule, broadcasterHasScope, scheduler, grantedScopes);
+      await refreshAdPrewarningAlarm(this.env, channelId, schedule, broadcasterHasScope, scheduler, grantedScopes, asOf);
       await this.ctx.storage.put(AD_PREWARNING_RECONCILED_KEY, {
         schedule: JSON.stringify(schedule),
         scopes: grantedScopes === undefined ? null : [...grantedScopes].sort((a, b) => a.localeCompare(b)).join("\u001f"),
@@ -10775,12 +10776,24 @@ export class ChannelObject extends DurableObject<Env> {
       await this.clearAdPrewarning();
       return;
     }
-    await this.scheduleAlarmEntry(AD_PREWARNING_DEADLINE_KEY, AD_PREWARNING_HANDLER, dueAtMs);
+    const breakOverDueAt = (await this.readAdBreakOvers())
+      .map(({ dueAtMs: due }) => due)
+      .filter((due) => due > Date.now())
+      .sort((left, right) => left - right)[0];
+    await this.scheduleAlarmEntry(AD_PREWARNING_DEADLINE_KEY, AD_PREWARNING_HANDLER,
+      breakOverDueAt === undefined ? dueAtMs : Math.min(dueAtMs, breakOverDueAt));
   }
 
   public async clearAdPrewarning(): Promise<void> {
     await this.ensurePointRoundRecovery();
     await this.clearAlarmEntry(AD_PREWARNING_DEADLINE_KEY);
+    const breakOverDueAt = (await this.readAdBreakOvers())
+      .map(({ dueAtMs }) => dueAtMs)
+      .filter((dueAtMs) => dueAtMs > Date.now())
+      .sort((left, right) => left - right)[0];
+    if (breakOverDueAt !== undefined) {
+      await this.scheduleAlarmEntry(AD_PREWARNING_DEADLINE_KEY, AD_PREWARNING_HANDLER, breakOverDueAt);
+    }
     // The send claim for the occurrence just cleared is kept, not deleted: a
     // re-arm for that same due-at ms (e.g. an unrelated schedule refresh
     // clearing and re-setting the same alarm) must still see it as already
@@ -10791,6 +10804,51 @@ export class ChannelObject extends DurableObject<Env> {
     const pruned = prunePrewarningClaims(claims, Date.now());
     if (Object.keys(pruned).length === 0) await this.ctx.storage.delete(AD_PREWARNING_SEND_CLAIM_KEY);
     else await this.ctx.storage.put(AD_PREWARNING_SEND_CLAIM_KEY, pruned);
+  }
+
+  public async scheduleAdBreakOver(startedAt: string, dueAtMs: number, durationSeconds: number): Promise<void> {
+    await this.ensurePointRoundRecovery();
+    const startedAtMs = Date.parse(startedAt);
+    if (!Number.isFinite(startedAtMs) || !Number.isFinite(dueAtMs) || dueAtMs <= Date.now() ||
+        !Number.isSafeInteger(durationSeconds) || durationSeconds < 1 || Math.abs(dueAtMs - startedAtMs - durationSeconds * 1_000) > 2_000) {
+      throw new RangeError("Invalid ad break end alarm.");
+    }
+    await this.ctx.storage.transaction(async (transaction) => {
+      const stored = await transaction.get<Record<string, AdBreakOverAlarm>>(AD_BREAK_OVER_KEY) ?? {};
+      stored[startedAt] = { startedAt, dueAtMs, durationSeconds };
+      await transaction.put(AD_BREAK_OVER_KEY, stored);
+    });
+    await this.scheduleAlarmEntry(
+      AD_PREWARNING_DEADLINE_KEY,
+      AD_PREWARNING_HANDLER,
+      dueAtMs,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+  }
+
+  public async readAdBreakOvers(): Promise<readonly AdBreakOverAlarm[]> {
+    await this.ensurePointRoundRecovery();
+    const stored = await this.ctx.storage.get<Record<string, AdBreakOverAlarm>>(AD_BREAK_OVER_KEY) ?? {};
+    return Object.values(stored).filter((entry) => typeof entry.startedAt === "string" &&
+      Number.isFinite(Date.parse(entry.startedAt)) && Number.isFinite(entry.dueAtMs) &&
+      Number.isSafeInteger(entry.durationSeconds) && entry.durationSeconds > 0)
+      .sort((left, right) => left.dueAtMs - right.dueAtMs);
+  }
+
+  public async clearAdBreakOver(startedAt: string): Promise<void> {
+    await this.ensurePointRoundRecovery();
+    await this.ctx.storage.transaction(async (transaction) => {
+      const stored = await transaction.get<Record<string, AdBreakOverAlarm>>(AD_BREAK_OVER_KEY);
+      if (stored === undefined || !Object.hasOwn(stored, startedAt)) return;
+      const remaining = Object.fromEntries(Object.entries(stored).filter(([key]) => key !== startedAt));
+      if (Object.keys(remaining).length === 0) await transaction.delete(AD_BREAK_OVER_KEY);
+      else await transaction.put(AD_BREAK_OVER_KEY, remaining);
+    });
   }
 
   /** Persists a per-channel clip job and schedules its alarm. Trigger IDs are idempotent within this channel object. */
@@ -11577,6 +11635,9 @@ export class ChannelObject extends DurableObject<Env> {
           return true;
         }),
         recordSentChatMessage: (senderId, text) => this.recordBotChatMessage(senderId, text),
+        readBreakOvers: () => this.readAdBreakOvers(),
+        clearBreakOver: (startedAt) => this.clearAdBreakOver(startedAt),
+        enqueueOverlayAlert: (operationId, alert) => this.enqueueOverlayAlert(operationId, alert),
         storeSchedule: async (schedule, asOf, options) => {
           return await this.storeAdSchedule(
             schedule,

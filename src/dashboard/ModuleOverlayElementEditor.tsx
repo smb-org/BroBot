@@ -26,7 +26,7 @@ const moduleElements = new Map(MODULE_OVERLAY_ELEMENTS.map((registered) => [regi
 // Fallback reservations; an element definition may supply `editorReservedHeight` when its height depends on its config.
 const moduleEditorReservedHeights: Readonly<Record<string, string>> = {
   // Each value is the measured height of the loaded editor, rounded up to the token grid.
-  "ads.countdown": "calc(var(--s10) + var(--s1))",
+  "ads.countdown": "calc(var(--s10) * 4)",
   "chat_voting.tally": "calc(var(--s10) * 8)",
   "text_library.block": "calc(var(--s10) * 7)",
   "belabox.status": "calc(var(--s10) * 6 + var(--s4))",

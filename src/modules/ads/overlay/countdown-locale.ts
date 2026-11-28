@@ -10,6 +10,8 @@ export const adsCountdownLabels = (language: "de" | "en") => language === "de"
     snoozeAvailable: "Snooze verfügbar",
     sample: "Beispiel",
     showSnoozeInfo: "Snooze-Info anzeigen",
+    timerStyle: "Timer-Stil",
+    timerStyles: { text: "Text", ring: "Ring", bar: "Balken" },
   }
   : {
     editorLabel: "Ad countdown",
@@ -22,4 +24,6 @@ export const adsCountdownLabels = (language: "de" | "en") => language === "de"
     snoozeAvailable: "Snooze available",
     sample: "Sample",
     showSnoozeInfo: "Show snooze info",
+    timerStyle: "Timer style",
+    timerStyles: { text: "Text", ring: "Ring", bar: "Bar" },
   };

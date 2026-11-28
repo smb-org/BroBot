@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const channelLanguageDatabase = {
+  prepare: () => ({ bind: () => ({ first: () => Promise.resolve(null) }) }),
+} as unknown as D1Database;
+
 const mocks = vi.hoisted(() => ({
   getChannelModuleForChannel: vi.fn(),
   moduleBroadcasterScopeState: vi.fn(),
@@ -72,7 +76,7 @@ describe("ad prewarning schedule generations", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };
@@ -140,7 +144,7 @@ describe("ad prewarning schedule generations", () => {
       storeSchedule: (schedule) => Promise.resolve(schedule),
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };
@@ -213,7 +217,7 @@ describe("ad prewarning schedule generations", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };

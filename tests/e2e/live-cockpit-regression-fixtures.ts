@@ -16,6 +16,8 @@ export interface LiveCockpitMockOptions {
   events?: readonly Record<string, unknown>[];
   eventsError?: boolean;
   upcomingAd?: boolean;
+  upcomingAdMinutes?: number;
+  upcomingAdAt?: string;
   upcomingTimers?: readonly { id: string; name: string; enabled: boolean; nextRunAt: string | null }[];
   location?: { name: string; latitude: number; longitude: number; timeZone: string } | null;
   viewerCount?: number | null;
@@ -204,7 +206,7 @@ export const installLiveCockpitMocks = async (page: Page, options: LiveCockpitMo
     if (pathname === `${channelPrefix}/modules/ads/schedule`) {
       return route.fulfill(json({
         schedule: {
-          nextAdAt: options.upcomingAd ? new Date(Date.now() + 10 * 60_000).toISOString() : null,
+          nextAdAt: options.upcomingAd ? options.upcomingAdAt ?? new Date(Date.now() + (options.upcomingAdMinutes ?? 10) * 60_000).toISOString() : null,
           duration: options.upcomingAd ? 60 : null,
           lastAdAt: null,
           prerollFreeTime: null,

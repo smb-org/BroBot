@@ -2256,7 +2256,7 @@ describe("Dashboard skeleton", () => {
         return new Promise<Response>((resolve) => { toggleResolvers.set(channelId, resolve); });
       }
       if (url.pathname.endsWith("/modules/ads/settings")) return Promise.resolve(jsonResponse({
-        settings: { automatic: "Ad break", manual: "Manual ad break", prewarning: false, leadSeconds: 60, prewarningText: "Ad break in {ads.seconds} seconds." },
+        settings: { automatic: "Ad break", manual: "Manual ad break", prewarning: false, leadSeconds: 60, prewarningText: "Ad break in {ads.seconds} seconds.", overlayCardsEnabled: false, overlayCardMarks: [5, 1], overlayCardText: "Ad in {ads.minutes} minutes", breakOverCardEnabled: false, breakOverCardText: "Ad break over" },
         revision: 1,
         variables: [],
       }));
@@ -2788,6 +2788,11 @@ describe("Dashboard skeleton", () => {
       prewarning: false,
       leadSeconds: 60,
       prewarningText: "Ad break in {ads.seconds} seconds.",
+      overlayCardsEnabled: false,
+      overlayCardMarks: [5, 1],
+      overlayCardText: "Ad in {ads.minutes} minutes",
+      breakOverCardEnabled: false,
+      breakOverCardText: "Ad break over",
     });
     const schedule = {
       schedule: { nextAdAt: null, duration: null, lastAdAt: null, prerollFreeTime: null, snoozeCount: 0, snoozeRefreshAt: null },

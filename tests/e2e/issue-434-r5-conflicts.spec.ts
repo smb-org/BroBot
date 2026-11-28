@@ -15,6 +15,11 @@ test("a mobile settings conflict is announced without moving the editor", async 
     leadSeconds: 60,
     prewarningText: "Werbung in {ads.seconds} Sekunden.",
     prewarningTarget: "source_only",
+    overlayCardsEnabled: false,
+    overlayCardMarks: [5, 1],
+    overlayCardText: "Werbung in {ads.minutes} Minuten.",
+    breakOverCardEnabled: false,
+    breakOverCardText: "Werbepause vorbei.",
   };
   const now = new Date().toISOString();
   const channel = {

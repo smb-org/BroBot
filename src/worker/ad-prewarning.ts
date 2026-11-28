@@ -1,8 +1,21 @@
 import type { EventCode } from "../contracts/values";
 import { isMessageEnabled } from "../contracts/message-enabled";
-import type { ModuleDiagnostic } from "../modules/contract";
+import type { ModuleDiagnostic, ModuleOverlayAlertQueueItem } from "../modules/contract";
 import { adsModule } from "../modules/ads";
-import { decideAdPrewarning, type AdPrewarningDecision } from "../modules/ads/domain";
+import {
+  adBreakOverOperationId,
+  adsReminderTasksForSchedule,
+  decideAdBreak,
+  decideAdPrewarning,
+  earliestPendingAdsReminderAt,
+  MINIMUM_AD_REMINDER_LEAD_MS,
+  renderAdCardText,
+  renderBreakOverCardText,
+  type AdPrewarningDecision,
+  type AdsReminderTask,
+} from "../modules/ads/domain";
+import { ADS_OVERLAY_CARD_TEXT_MAX_LENGTH, adsSettingsForLanguage } from "../modules/ads/contracts";
+import type { AdsSettings } from "../modules/ads/contracts";
 import {
   getChannelModuleForChannel,
   type ChannelModuleRecord,
@@ -27,6 +40,21 @@ export interface AdPrewarningEnvironment {
   CHANNEL?: Env["CHANNEL"];
 }
 
+export interface AdBreakOverAlarm {
+  startedAt: string;
+  dueAtMs: number;
+  durationSeconds: number;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const channelLanguage = async (environment: AdPrewarningEnvironment, channelId: string): Promise<"de" | "en"> => {
+  const row = await environment.DB.prepare("SELECT language FROM channels WHERE channel_id = ?")
+    .bind(channelId).first<{ language: string | null }>();
+  return row?.language === "en" ? "en" : "de";
+};
+
 /**
  * Alarm access to the channel object.
  *
@@ -50,6 +78,9 @@ export interface AdScheduler {
   claimPrewarningSend?: (scheduledDueAtMs: number) => Promise<boolean>;
   /** Records confirmed output without a Durable Object self-call when run from its alarm. */
   recordSentChatMessage?: (senderId: string, text: string) => Promise<void>;
+  readBreakOvers?: () => Promise<readonly AdBreakOverAlarm[]>;
+  clearBreakOver?: (startedAt: string) => Promise<void>;
+  enqueueOverlayAlert?: (operationId: string, alert: ModuleOverlayAlertQueueItem) => Promise<"enqueued" | "duplicate" | "not_connected">;
 }
 
 const nowMsFrom = (now: string): number => {
@@ -57,7 +88,7 @@ const nowMsFrom = (now: string): number => {
   return Number.isFinite(parsed) ? parsed : Date.now();
 };
 
-const moduleSettings = (record: ChannelModuleRecord | null) => {
+const moduleSettings = (record: ChannelModuleRecord | null, language: "de" | "en") => {
   if (record === null || !record.enabled) return null;
   let raw: unknown;
   try {
@@ -65,7 +96,10 @@ const moduleSettings = (record: ChannelModuleRecord | null) => {
   } catch {
     return null;
   }
-  const parsed = (adsModule.settingsReadSchema ?? adsModule.settingsSchema).safeParse(raw);
+  const parsed = (adsModule.settingsReadSchema ?? adsModule.settingsSchema).safeParse({
+    ...adsSettingsForLanguage(language),
+    ...(isRecord(raw) ? raw : {}),
+  });
   return parsed.success ? parsed.data : null;
 };
 
@@ -84,9 +118,33 @@ const channelObject = (
   ) => Promise<unknown>;
   getAdScheduleGeneration: () => Promise<number>;
   getCachedAdSchedule: () => Promise<{ schedule: AdSchedule } | null>;
+  scheduleAdBreakOver: (startedAt: string, dueAtMs: number, durationSeconds: number) => Promise<void>;
+  readAdBreakOvers: () => Promise<readonly AdBreakOverAlarm[]>;
+  clearAdBreakOver: (startedAt: string) => Promise<void>;
+  enqueueOverlayAlert: (operationId: string, alert: ModuleOverlayAlertQueueItem) => Promise<"enqueued" | "duplicate" | "not_connected">;
 } | null => {
   if (environment.CHANNEL === undefined) return null;
   return environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId));
+};
+
+export const scheduleAdBreakOverCard = async (
+  environment: AdPrewarningEnvironment,
+  channelId: string,
+  payload: Readonly<Record<string, unknown>>,
+  nowAtMs = Date.now(),
+): Promise<void> => {
+  const decision = decideAdBreak(payload);
+  if (decision.kind !== "announce") return;
+  const dueAtMs = Date.parse(decision.event.endsAt);
+  if (!Number.isFinite(dueAtMs) || dueAtMs - nowAtMs < MINIMUM_AD_REMINDER_LEAD_MS) return;
+  const record = await getChannelModuleForChannel(environment.DB, channelId, MODULE_ID);
+  const settings = moduleSettings(record, await channelLanguage(environment, channelId));
+  if (!settings?.breakOverCardEnabled) return;
+  await channelObject(environment, channelId)?.scheduleAdBreakOver(
+    decision.event.startedAt,
+    dueAtMs,
+    decision.event.durationSeconds,
+  );
 };
 
 const schedulerFor = (
@@ -112,6 +170,9 @@ const schedulerFor = (
         options.reconcileAlarm,
       );
     },
+    readBreakOvers: () => stub.readAdBreakOvers(),
+    clearBreakOver: (startedAt) => stub.clearAdBreakOver(startedAt),
+    enqueueOverlayAlert: (operationId, alert) => stub.enqueueOverlayAlert(operationId, alert),
   };
 };
 
@@ -192,14 +253,17 @@ const settingRecord = async (
   now: string,
   scheduler: AdScheduler | null,
   shouldWriteDiagnostics = true,
+  requireScheduleScope = true,
 ): Promise<{ record: ChannelModuleRecord; settings: NonNullable<ReturnType<typeof moduleSettings>> } | null> => {
   const record = await getChannelModuleForChannel(environment.DB, channelId, MODULE_ID);
-  const settings = moduleSettings(record);
+  const settings = moduleSettings(record, await channelLanguage(environment, channelId));
   if (record === null || !record.enabled || settings === null) return null;
-  const scopeState = await moduleBroadcasterScopeState(environment.DB, channelId, adsModule);
-  if (scopeState.missing.length > 0) {
-    await scopeMissing(environment, channelId, triggerId, now, scheduler, shouldWriteDiagnostics);
-    return null;
+  if (requireScheduleScope) {
+    const scopeState = await moduleBroadcasterScopeState(environment.DB, channelId, adsModule);
+    if (scopeState.missing.length > 0) {
+      await scopeMissing(environment, channelId, triggerId, now, scheduler, shouldWriteDiagnostics);
+      return null;
+    }
   }
   return { record, settings };
 };
@@ -218,9 +282,6 @@ const decisionDetail = (decision: AdPrewarningDecision): Readonly<Record<string,
   return decision.detail;
 };
 
-const shouldReplan = (decision: AdPrewarningDecision): boolean =>
-  decision.kind === "skip" && (decision.reason === "rescheduled" || decision.reason === "break_started");
-
 /**
  * Failures that happen before the claim/POST (identity or app token
  * unavailable, whether from `sendChatMessage` or from the schedule fetch in
@@ -236,13 +297,18 @@ const isRetryablePrePostFailure = (reason: string | null): boolean =>
 
 const replanFromSchedule = async (
   scheduler: AdScheduler | null,
-  settings: { leadSeconds: number },
-  nextAdAt: string | null,
+  settings: Pick<AdsSettings, "leadSeconds" | "prewarningText" | "prewarningTextEnabled" | "overlayCardsEnabled" | "overlayCardMarks" | "overlayCardText">,
+  adSchedule: { nextAdAt: string | null; lastAdAt: string | null },
+  nowAtMs: number,
+  breakOvers: readonly AdBreakOverAlarm[] = [],
 ): Promise<void> => {
-  if (nextAdAt === null) return;
-  const nextAdAtMs = Date.parse(nextAdAt);
-  if (!Number.isFinite(nextAdAtMs)) return;
-  await schedule(scheduler, nextAdAtMs - settings.leadSeconds * 1000);
+  const reminderAt = earliestPendingAdsReminderAt(settings, adSchedule, nowAtMs);
+  const breakOverAt = breakOvers.map(({ dueAtMs }) => dueAtMs)
+    .filter((dueAtMs) => dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS)
+    .sort((left, right) => left - right)[0] ?? null;
+  const dueAtMs = reminderAt === null ? breakOverAt : breakOverAt === null ? reminderAt : Math.min(reminderAt, breakOverAt);
+  if (dueAtMs === null) await clear(scheduler);
+  else await schedule(scheduler, dueAtMs);
 };
 
 /** Fetches the schedule on an EventSub occasion and sets the prewarning alarm. */
@@ -261,8 +327,9 @@ export const refreshAdPrewarning = async (
     await clear(scheduler);
     return;
   }
-  const prewarningEnabled = isMessageEnabled(configured.settings, "prewarningText", "prewarningTextEnabled");
-  if (!prewarningEnabled) await clear(scheduler);
+  const remindersEnabled = isMessageEnabled(configured.settings, "prewarningText", "prewarningTextEnabled") ||
+    configured.settings.overlayCardsEnabled;
+  if (!remindersEnabled) await clear(scheduler);
 
   const scheduleGeneration = await scheduler?.readScheduleGeneration?.();
   const result = alreadyFetchedSchedule ?? await getAdSchedule(
@@ -274,9 +341,9 @@ export const refreshAdPrewarning = async (
     fetcher,
   );
   if (!result.fetched || result.schedule === null) {
-    if (prewarningEnabled && isScopeMissingReason(result.reason)) {
+    if (remindersEnabled && isScopeMissingReason(result.reason)) {
       await scopeMissing(environment, channelId, triggerId, now, scheduler, shouldWriteDiagnostics);
-    } else if (prewarningEnabled) {
+    } else if (remindersEnabled) {
       if (shouldWriteDiagnostics) {
         await writeDiagnostics(environment, channelId, triggerId, now, [scheduleFailureDiagnostic(result)]);
       }
@@ -295,14 +362,16 @@ export const refreshAdPrewarning = async (
   if (currentSchedule === null) return;
   if (currentSchedule.nextAdAt === null) {
     if (!storedByChannelObject) await clear(scheduler);
-    if (prewarningEnabled && shouldWriteDiagnostics) {
+    if (remindersEnabled && shouldWriteDiagnostics) {
       await writeOne(environment, channelId, triggerId, now, "ads.prewarning.no_schedule");
     }
     return;
   }
 
-  if (!prewarningEnabled) return;
-  if (!storedByChannelObject) await replanFromSchedule(scheduler, configured.settings, currentSchedule.nextAdAt);
+  if (!remindersEnabled) return;
+  if (!storedByChannelObject) {
+    await replanFromSchedule(scheduler, configured.settings, currentSchedule, nowMsFrom(now));
+  }
 };
 
 /** Runs the due prewarning after a fresh schedule fetch. */
@@ -316,8 +385,40 @@ export const processAdPrewarning = async (
   ownScheduler?: AdScheduler,
 ): Promise<void> => {
   const scheduler = schedulerFor(environment, channelId, ownScheduler);
-  const configured = await settingRecord(environment, channelId, triggerId, now, scheduler);
-  if (configured === null || !isMessageEnabled(configured.settings, "prewarningText", "prewarningTextEnabled")) return;
+  const configured = await settingRecord(environment, channelId, triggerId, now, scheduler, true, false);
+  if (configured === null) {
+    const staleBreakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
+    for (const breakOver of staleBreakOvers) await scheduler?.clearBreakOver?.(breakOver.startedAt);
+    await clear(scheduler);
+    return;
+  }
+  const settings = configured.settings;
+  const remindersEnabled = isMessageEnabled(settings, "prewarningText", "prewarningTextEnabled") || settings.overlayCardsEnabled;
+  const nowAtMs = nowMsFrom(now);
+  let breakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
+
+  for (const breakOver of breakOvers.filter(({ dueAtMs }) => dueAtMs <= nowAtMs)) {
+    if (settings.breakOverCardEnabled && scheduler?.enqueueOverlayAlert !== undefined) {
+      await scheduler.enqueueOverlayAlert(adBreakOverOperationId(breakOver.startedAt), {
+        text: renderBreakOverCardText(settings.breakOverCardText, breakOver.durationSeconds).slice(0, ADS_OVERLAY_CARD_TEXT_MAX_LENGTH),
+        durationSeconds: 5,
+        volumePercent: 0,
+      });
+    }
+    await scheduler?.clearBreakOver?.(breakOver.startedAt);
+  }
+  breakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
+
+  if (!remindersEnabled) {
+    await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
+    return;
+  }
+
+  const scopeState = await moduleBroadcasterScopeState(environment.DB, channelId, adsModule);
+  if (scopeState.missing.length > 0) {
+    await scopeMissing(environment, channelId, triggerId, now, scheduler);
+    return;
+  }
 
   const scheduleGeneration = await scheduler?.readScheduleGeneration?.();
   const result = await getAdSchedule(
@@ -331,6 +432,9 @@ export const processAdPrewarning = async (
   if (!result.fetched || result.schedule === null) {
     if (isScopeMissingReason(result.reason)) {
       await scopeMissing(environment, channelId, triggerId, now, scheduler);
+      const remainingBreakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
+      await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, remainingBreakOvers);
+      return;
     } else {
       await writeDiagnostics(environment, channelId, triggerId, now, [scheduleFailureDiagnostic(result)]);
       // Same short-retry treatment as the pre-POST failures below: this
@@ -341,6 +445,8 @@ export const processAdPrewarning = async (
         throw new Error(`ad prewarning retryable failure: ${result.reason}`);
       }
     }
+    const cachedSchedule = await scheduler?.readSchedule?.() ?? null;
+    await replanFromSchedule(scheduler, settings, cachedSchedule ?? { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
     return;
   }
 
@@ -350,67 +456,78 @@ export const processAdPrewarning = async (
     ...(scheduleGeneration === undefined ? {} : { expectedGeneration: scheduleGeneration }),
     reconcileAlarm: false,
   });
-  if (currentSchedule === null) return;
+  if (currentSchedule === null) {
+    await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
+    return;
+  }
 
-  const decision = decideAdPrewarning({
-    settings: configured.settings,
-    scopeAvailable: true,
-    nowAtMs: nowMsFrom(now),
-    plannedAtMs: scheduledDueAtMs + configured.settings.leadSeconds * 1000,
-    schedule: {
-      nextAdAt: currentSchedule.nextAdAt,
-      lastAdAt: currentSchedule.lastAdAt,
-    },
-  });
-
-  // A snooze can land after the decision above but before the chat message
-  // actually goes out (sendChatMessage awaits a network call). Re-read the
-  // same guarded cache immediately before sending and recompute the decision
-  // from it, so a schedule change in that window skips/reschedules instead
-  // of announcing the now-stale ad time.
-  const freshSchedule = decision.kind === "announce" ? await scheduler?.readSchedule?.() ?? null : null;
-  const finalDecision = freshSchedule === null || freshSchedule.nextAdAt === currentSchedule.nextAdAt
-    ? decision
-    : decideAdPrewarning({
-      settings: configured.settings,
-      scopeAvailable: true,
-      nowAtMs: nowMsFrom(now),
-      plannedAtMs: scheduledDueAtMs + configured.settings.leadSeconds * 1000,
-      schedule: { nextAdAt: freshSchedule.nextAdAt, lastAdAt: freshSchedule.lastAdAt },
+  // A snooze can land between the fresh Helix read and a queue or chat write.
+  // Re-read the same guarded cache immediately before either output path.
+  const freshSchedule = await scheduler?.readSchedule?.() ?? currentSchedule;
+  const scheduleStillCurrent = freshSchedule.nextAdAt === currentSchedule.nextAdAt;
+  const dueTasks = scheduleStillCurrent
+    ? adsReminderTasksForSchedule(settings, freshSchedule).filter((task) => Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000)
+    : [];
+  const validatedNextAdAt = freshSchedule.nextAdAt;
+  const scheduleIsStillCurrent = async (): Promise<boolean> => {
+    const latestSchedule = await scheduler?.readSchedule?.() ?? null;
+    return latestSchedule === null || latestSchedule.nextAdAt === validatedNextAdAt;
+  };
+  const cardTasks = dueTasks.filter((task): task is Extract<AdsReminderTask, { kind: "card" }> => task.kind === "card");
+  for (const task of cardTasks) {
+    if (scheduler?.enqueueOverlayAlert === undefined) continue;
+    if (!await scheduleIsStillCurrent()) break;
+    await scheduler.enqueueOverlayAlert(task.operationId, {
+      text: renderAdCardText(settings.overlayCardText, task.minutes, {
+        seconds: Math.max(0, Math.round((Date.parse(task.nextAdAt) - nowAtMs) / 1_000)),
+        duration: freshSchedule.duration ?? 15,
+      }).slice(0, ADS_OVERLAY_CARD_TEXT_MAX_LENGTH),
+      durationSeconds: 5,
+      volumePercent: 0,
     });
+  }
 
-  const diagnostics: ModuleDiagnostic[] = [{
-    code: decisionCode(finalDecision),
-    detail: decisionDetail(finalDecision),
-  }];
+  // The chat decision always runs against the planned occurrence, so a snooze is recorded as `rescheduled`.
+  const plannedSchedule = {
+    nextAdAt: new Date(scheduledDueAtMs + settings.leadSeconds * 1_000).toISOString(),
+    lastAdAt: freshSchedule.lastAdAt,
+  };
+  const chatTask = adsReminderTasksForSchedule(settings, plannedSchedule)
+    .find((task): task is Extract<AdsReminderTask, { kind: "chat" }> =>
+      task.kind === "chat" && Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000);
+  const diagnostics: ModuleDiagnostic[] = [];
   let retryableFailureReason: string | null = null;
-  if (finalDecision.kind === "announce") {
+  if (chatTask !== undefined) {
+    const decision = decideAdPrewarning({
+      settings,
+      scopeAvailable: true,
+      nowAtMs,
+      plannedAtMs: Date.parse(chatTask.nextAdAt),
+      schedule: freshSchedule,
+    });
+    diagnostics.push({ code: decisionCode(decision), detail: decisionDetail(decision) });
+    if (decision.kind === "announce") {
     // sendChatMessage still awaits bot identity and an access token before
     // its own POST, so a snooze can land after the recheck above but before
     // that call goes out. stillValid re-reads the cache one more time right
     // before the POST -- the smallest remaining window (see the `ponytail:`
     // note on sendChatMessage's `stillValid` parameter).
-    const validatedNextAdAt = (freshSchedule ?? currentSchedule).nextAdAt;
-    const stillValid = async (): Promise<boolean> => {
-      const latestSchedule = await scheduler?.readSchedule?.() ?? null;
-      return latestSchedule === null || latestSchedule.nextAdAt === validatedNextAdAt;
-    };
     const sent = await sendChatMessage(
       environment,
       channelId,
-      finalDecision.text,
+      decision.text,
       undefined,
       fetcher,
-      stillValid,
+      scheduleIsStillCurrent,
       async () => await scheduler?.claimPrewarningSend?.(scheduledDueAtMs) ?? true,
       [],
       undefined,
-      configured.settings.prewarningTarget,
+      settings.prewarningTarget,
       undefined,
       scheduler?.recordSentChatMessage,
     );
     if (sent.truncated) {
-      diagnostics.push({ code: "template_truncated" satisfies EventCode, detail: { current: finalDecision.text.length } });
+      diagnostics.push({ code: "template_truncated" satisfies EventCode, detail: { current: decision.text.length } });
     }
     if (sent.sent) {
       diagnostics.push({ code: "host.chat.sent" satisfies EventCode, detail: sent.detail });
@@ -422,12 +539,11 @@ export const processAdPrewarning = async (
       diagnostics.push({ code: "host.chat.failed" satisfies EventCode, detail: { reason: sent.reason, ...sent.detail } });
       if (isRetryablePrePostFailure(sent.reason)) retryableFailureReason = sent.reason;
     }
+    }
   }
-  await writeDiagnostics(environment, channelId, triggerId, now, diagnostics);
-
-  if (shouldReplan(finalDecision)) {
-    await replanFromSchedule(scheduler, configured.settings, (freshSchedule ?? currentSchedule).nextAdAt);
-  }
+  if (diagnostics.length > 0) await writeDiagnostics(environment, channelId, triggerId, now, diagnostics);
+  // A retryable failure keeps the claimed entry so ChannelObject's short retry backoff applies; the retry replans.
+  if (retryableFailureReason === null) await replanFromSchedule(scheduler, settings, freshSchedule, nowAtMs, breakOvers);
 
   // Throwing (rather than just logging above) gets ChannelObject's alarm
   // dispatcher to retry this occurrence through its short prewarning-specific

@@ -17,7 +17,7 @@ vi.mock("../../src/worker/db/bot-identity", () => ({ getBotIdentity: mocks.getBo
 vi.mock("../../src/worker/app-token", () => ({ getAppAccessToken: mocks.getAppAccessToken }));
 
 import type { AdSchedule } from "../../src/modules/ads/adapters/ad-schedule";
-import { refreshAdPrewarning } from "../../src/worker/ad-prewarning";
+import { refreshAdPrewarning, scheduleAdBreakOverCard } from "../../src/worker/ad-prewarning";
 import { ChannelObject } from "../../src/worker/durable/ChannelObject";
 import { AUTOMATED_CHAT_OUTPUT_LAST_ATTEMPT_STORAGE_KEY } from "../../src/worker/durable/automated-chat-output";
 
@@ -194,6 +194,116 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     }
   });
 
+  it("sends the five-minute card from the shared alarm and re-arms for the one-minute mark", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const nextAdAt = new Date(dueAt + 5 * 60_000).toISOString();
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", prewarningTextEnabled: false,
+        prewarningText: "", overlayCardsEnabled: true, overlayCardMarks: [5, 1],
+        overlayCardText: "Ad break in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: {
+      nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    } satisfies AdSchedule });
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+
+    await object.scheduleAdPrewarning(dueAt);
+    await object.alarm();
+
+    expect(enqueue).toHaveBeenCalledWith("ads-card:2026-09-24T12:05:00.000Z:5", {
+      text: "Ad break in 5 minutes.", durationSeconds: 5, volumePercent: 0,
+    });
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: dueAt + 4 * 60_000 },
+    });
+  });
+
+  it("drops old card marks when a snooze replaces the scheduled ad", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const firstNextAdAt = new Date(dueAt + 5 * 60_000).toISOString();
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", prewarningTextEnabled: false,
+        prewarningText: "", overlayCardsEnabled: true, overlayCardMarks: [5, 1],
+        overlayCardText: "Ad break in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    const firstSchedule = {
+      nextAdAt: firstNextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 1, snoozeRefreshAt: null,
+    } satisfies AdSchedule;
+    const snoozedSchedule = {
+      ...firstSchedule, nextAdAt: "2026-09-24T12:20:00.000Z", snoozeCount: 0,
+    } satisfies AdSchedule;
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: firstSchedule });
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+
+    await object.scheduleAdPrewarning(dueAt);
+    await object.alarm();
+    await object.storeAdSchedule(snoozedSchedule, "2026-09-24T12:00:01.000Z", undefined, undefined, false);
+    await object.scheduleAdPrewarning(Date.parse(snoozedSchedule.nextAdAt) - 5 * 60_000);
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: snoozedSchedule });
+    const replacementDueAt = Date.parse(snoozedSchedule.nextAdAt) - 5 * 60_000;
+    vi.setSystemTime(replacementDueAt);
+
+    await object.alarm();
+
+    expect(enqueue.mock.calls.map((call: unknown[]) => String(call[0]))).toEqual([
+      "ads-card:2026-09-24T12:05:00.000Z:5",
+      "ads-card:2026-09-24T12:20:00.000Z:5",
+    ]);
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: replacementDueAt + 4 * 60_000 },
+    });
+  });
+
+  it("schedules a break-over card from the complete channel.ad_break.begin payload", async () => {
+    vi.useFakeTimers();
+    const startedAt = "2026-09-24T12:00:00.000Z";
+    const nowAtMs = Date.parse(startedAt);
+    const dueAtMs = nowAtMs + 90_000;
+    vi.setSystemTime(nowAtMs);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", prewarningTextEnabled: false, prewarningText: "",
+        overlayCardsEnabled: false,
+        breakOverCardEnabled: true, breakOverCardText: "Ad break over after {ads.duration} seconds." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: ["channel:read:ads"] });
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    const environment = {
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve(null) }) }) } as unknown as D1Database,
+      TWITCH_CLIENT_ID: "client", TWITCH_CLIENT_SECRET: "secret",
+      CHANNEL: { idFromName: () => "kanal-a", get: () => object } as unknown as Env["CHANNEL"],
+    };
+    const payload = {
+      broadcaster_user_id: "kanal-a", broadcaster_user_login: "demo_channel", broadcaster_user_name: "Demo Channel",
+      requester_user_id: "viewer-1", requester_user_login: "viewer_demo", requester_user_name: "Viewer Demo",
+      duration_seconds: 90, started_at: startedAt, is_automatic: false,
+    };
+
+    await scheduleAdBreakOverCard(environment, "kanal-a", payload, nowAtMs);
+    vi.setSystemTime(dueAtMs);
+    await object.alarm();
+
+    expect(enqueue).toHaveBeenCalledWith(`ads-break-over:${startedAt}`, {
+      text: "Ad break over after 90 seconds.", durationSeconds: 5, volumePercent: 0,
+    });
+  });
+
   it("clears the due warning when the schedule adapter reports a missing read scope", async () => {
     vi.useFakeTimers();
     const dueAt = Date.parse("2026-09-24T12:03:00.000Z");
@@ -240,7 +350,7 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
       getCachedAdSchedule: vi.fn().mockResolvedValue(null),
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: { prepare: () => ({ bind: () => ({ first: () => Promise.resolve(null) }) }) } as unknown as D1Database,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
       CHANNEL: {

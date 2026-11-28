@@ -1,6 +1,5 @@
 import type { BotModule, ModuleTemplateUsageSource } from "../contract";
-import { ADS_TEMPLATE_FIELDS, adsSettingsReadSchema, adsSettingsSchema } from "./contracts";
-import { DEFAULT_AUTOMATIC_TEXT, DEFAULT_MANUAL_TEXT, DEFAULT_PREWARNING_TEXT } from "./contracts/chat-defaults";
+import { ADS_TEMPLATE_FIELDS, adsSettingsForLanguage, adsSettingsReadSchema, adsSettingsSchema } from "./contracts";
 import { processAdBreak } from "./service";
 import { adsRoutes } from "./routes";
 import { settingsVariableReferences } from "../contract";
@@ -20,7 +19,7 @@ const templateUsageSources = async (db: D1Database, channelId: string): Promise<
   let settings: unknown;
   try { settings = JSON.parse(row.settings) as unknown; } catch { return []; }
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return [];
-  return (["automatic", "manual", "prewarningText"] as const).flatMap((field) => {
+  return (["automatic", "manual", "prewarningText", "overlayCardText", "breakOverCardText"] as const).flatMap((field) => {
     const text: unknown = Reflect.get(settings, field);
     return typeof text === "string" ? [{ text, kind: "event" as const, label: `ads.${field}` }] : [];
   });
@@ -38,16 +37,9 @@ export const adsModule: BotModule<typeof adsSettingsSchema> = {
   templateFields: ADS_TEMPLATE_FIELDS,
   templateContext: "system",
   templateUsageSources,
-  variableReferences: settingsVariableReferences("ads", ["automatic", "manual", "prewarningText"]),
-  defaultSettings: {
-    automatic: DEFAULT_AUTOMATIC_TEXT,
-    manual: DEFAULT_MANUAL_TEXT,
-    automaticTarget: "source_only",
-    manualTarget: "source_only",
-    leadSeconds: 60,
-    prewarningText: DEFAULT_PREWARNING_TEXT,
-    prewarningTarget: "source_only",
-  },
+  variableReferences: settingsVariableReferences("ads", ["automatic", "manual", "prewarningText", "overlayCardText", "breakOverCardText"]),
+  defaultSettings: adsSettingsForLanguage("de"),
+  defaultSettingsForLanguage: adsSettingsForLanguage,
   broadcasterScopes: ["channel:read:ads"],
   eventTimeSources: [{
     id: "next_ad_break",
