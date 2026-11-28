@@ -680,6 +680,14 @@ bleiben in Wörtern erhalten. Jedes normalisierte Wort zählt höchstens einmal
 pro Nachricht über alle Textfragmente hinweg, maximal 20 verschiedene Wörter
 pro Nachricht. Nachrichten, Nutzernamen und Mentions werden nicht gespeichert.
 
+`excludedLogins` ergänzt die Vorschlagsliste verbreiteter Chatbots um weitere
+Twitch-Logins; `!`-Nachrichten und BroBot bleiben unabhängig davon
+ausgeschlossen. Mit `countWordsOncePerPerson` zählt jedes Wort je Person
+höchstens einmal in einem Fünf-Minuten-Fenster. Beide Einstellungen gelten ab
+dem Speichern für neue Nachrichten. Die Zuordnung aus Personen-ID und Wörtern
+liegt nur flüchtig im Durable Object und wird beim Fensterwechsel gelöscht.
+Sie ist auf 50.000 Paare begrenzt; weitere Paare werden wie bisher gezählt.
+
 Das DO puffert Wortzähler in einer instanzgebundenen Map und schreibt sie erst
 beim Fünf-Minuten-Statistik-Alarm mit mehrzeiligen SQLite-Upserts. Eine Eviction
 vor dem Alarm kann ungefähr das ungeflushte Intervall verlieren. Je Stream

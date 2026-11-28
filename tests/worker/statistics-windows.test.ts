@@ -35,7 +35,10 @@ interface StatisticsWordObject {
   recordChatActivity(
     chatterUserId: string | null,
     needsActiveChatters: boolean,
-    statistics: { windowStart: string; receivedAt: string; emotes: number; streamId: string; textFragments: readonly string[] },
+    statistics: {
+      windowStart: string; receivedAt: string; emotes: number; streamId: string; textFragments: readonly string[];
+      chatterUserId?: string | null; chatterUserLogin?: string | null; messageText?: string | null;
+    },
   ): Promise<number>;
   readStatisticsWordCounts(streamId: string): Promise<Array<{ word: string; count: number; lastSeenAt: string }>>;
   readStatisticsWordStreamCounts(streamId?: string): Promise<{
@@ -165,15 +168,20 @@ describe("statistics windows in the channel object", () => {
         broadcaster_user_id: channelId,
         broadcaster_user_login: "statisticschannel",
         chatter_user_id: userId,
-        chatter_user_login: "frostfern",
-        chatter_user_name: "Frost Fern",
+          chatter_user_login: "viewer_anna",
+          chatter_user_name: "Viewer Anna",
         message_id: messageId,
         message: { text, fragments: [{ type: "text", text }] },
         badges: [],
       },
     }, () => Promise.resolve(new Response(null, { status: 200 })), [statisticsModule]);
 
-    expect(recordChatActivity).toHaveBeenCalledWith(userId, true, expect.objectContaining({ textFragments: [] }));
+    expect(recordChatActivity).toHaveBeenCalledWith(userId, true, expect.objectContaining({
+      textFragments: [text.trim()],
+      chatterUserId: userId,
+      chatterUserLogin: "viewer_anna",
+      messageText: text.trim(),
+    }));
     expect(readWordCount).toHaveBeenCalledWith(streamId, "fak");
     await expect(object.readStatisticsWordCountsByBatch(streamId)).resolves.toEqual([]);
   });
@@ -774,6 +782,9 @@ describe("statistics windows in the channel object", () => {
   it("counts text and emote fragments and persists only anonymous word counts", async () => {
     const channelId = "statistics-word-privacy";
     await insertPointChannel(channelId);
+    await worker.DB.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'statistics', 1, ?, 1)",
+    ).bind(channelId, JSON.stringify(statisticsSettingsSchema.parse({ countWordsOncePerPerson: true }))).run();
     const stub = statisticsObject(channelId);
     const object = stub as unknown as StatisticsWordObject;
     const windowStart = currentWindowStart();
@@ -794,6 +805,9 @@ describe("statistics windows in the channel object", () => {
       emotes: 1,
       streamId: "word-stream-privacy",
       textFragments,
+      chatterUserId: "user-id-4711",
+      chatterUserLogin: null,
+      messageText: null,
     });
 
     await expect(object.readStatisticsWordCounts("word-stream-privacy")).resolves.toEqual([]);
@@ -815,6 +829,60 @@ describe("statistics windows in the channel object", () => {
     for (const forbidden of ["mentioneduser", "Cheer100", "typedmention", "colonemote", "secretlink", "user-id-4711", "Hello world"]) {
       expect(stored.toLowerCase()).not.toContain(forbidden.toLowerCase());
     }
+  });
+
+  it("counts a word once per chatter and five-minute window when enabled", async () => {
+    const channelId = `statistics-word-once-per-person-${crypto.randomUUID()}`;
+    await insertPointChannel(channelId);
+    await worker.DB.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'statistics', 1, ?, 1)",
+    ).bind(channelId, JSON.stringify(statisticsSettingsSchema.parse({ countWordsOncePerPerson: true }))).run();
+    const object = statisticsObject(channelId) as unknown as StatisticsWordObject;
+    const streamId = `word-stream-once-per-person-${crypto.randomUUID()}`;
+    const firstWindow = currentWindowStart();
+    const record = (userId: string, windowStart: number): Promise<number> => object.recordChatActivity(userId, false, {
+      windowStart: iso(windowStart),
+      receivedAt: iso(windowStart + 30_000),
+      emotes: 0,
+      streamId,
+      textFragments: ["repeatword"],
+      chatterUserId: userId,
+    });
+
+    await record("fictional-viewer-anna", firstWindow);
+    await record("fictional-viewer-anna", firstWindow);
+    await record("fictional-viewer-ben", firstWindow);
+    await record("fictional-viewer-anna", firstWindow + WINDOW_MS);
+
+    await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
+      words: [{ word: "repeatword", count: 3 }],
+    });
+  });
+
+  it("keeps counting repeats when once-per-person mode is off", async () => {
+    const channelId = `statistics-word-repeat-off-${crypto.randomUUID()}`;
+    await insertPointChannel(channelId);
+    await worker.DB.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'statistics', 1, ?, 1)",
+    ).bind(channelId, JSON.stringify(statisticsSettingsSchema.parse({ countWordsOncePerPerson: false }))).run();
+    const object = statisticsObject(channelId) as unknown as StatisticsWordObject;
+    const streamId = `word-stream-repeat-off-${crypto.randomUUID()}`;
+    const windowStart = currentWindowStart();
+    const record = (): Promise<number> => object.recordChatActivity("fictional-viewer-anna", false, {
+      windowStart: iso(windowStart),
+      receivedAt: iso(windowStart + 30_000),
+      emotes: 0,
+      streamId,
+      textFragments: ["repeatword"],
+      chatterUserId: "fictional-viewer-anna",
+    });
+
+    await record();
+    await record();
+
+    await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
+      words: [{ word: "repeatword", count: 2 }],
+    });
   });
 
   it("counts an emote once when it shares a folded word with typed text and keeps its display case", async () => {

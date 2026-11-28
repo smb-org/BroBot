@@ -1370,13 +1370,16 @@ describe("dispatch and execution", () => {
         emotes: 2,
         streamId: "live-1",
         textFragments: ["hi", "Kappa", "Pog"],
+        chatterUserId: "viewer-1",
+        chatterUserLogin: null,
+        messageText: null,
       });
     } finally {
       database.close();
     }
   });
 
-  it("keeps command and known bot messages out of the word buffer", async () => {
+  it("forwards command and excluded-login details to the word counter", async () => {
     const database = new TestD1Database();
     try {
       await withBot(database);
@@ -1405,16 +1408,31 @@ describe("dispatch and execution", () => {
       }, vi.fn<typeof fetch>(), [statisticsModule]);
 
       await send("command", "viewer", "!hello world");
-      await send("known-bot", "Nightbot", "hello world");
+      await send("known-bot", "chat_bot_one", "hello world");
       await send("human", "fictional_viewer", "hello world");
 
       const object = runtime.CHANNEL.get(runtime.CHANNEL.idFromName("kanal-a")) as unknown as {
         recordChatActivity: ReturnType<typeof vi.fn>;
       };
       expect(object.recordChatActivity).toHaveBeenCalledTimes(3);
-      expect(object.recordChatActivity).toHaveBeenNthCalledWith(1, "user-command", true, expect.objectContaining({ textFragments: [] }));
-      expect(object.recordChatActivity).toHaveBeenNthCalledWith(2, "user-known-bot", true, expect.objectContaining({ textFragments: [] }));
-      expect(object.recordChatActivity).toHaveBeenNthCalledWith(3, "user-human", true, expect.objectContaining({ textFragments: ["hello world", "KEKW"] }));
+      expect(object.recordChatActivity).toHaveBeenNthCalledWith(1, "user-command", true, expect.objectContaining({
+        textFragments: ["!hello world", "KEKW"],
+        chatterUserId: "user-command",
+        chatterUserLogin: "viewer",
+        messageText: "!hello world",
+      }));
+      expect(object.recordChatActivity).toHaveBeenNthCalledWith(2, "user-known-bot", true, expect.objectContaining({
+        textFragments: ["hello world", "KEKW"],
+        chatterUserId: "user-known-bot",
+        chatterUserLogin: "chat_bot_one",
+        messageText: "hello world",
+      }));
+      expect(object.recordChatActivity).toHaveBeenNthCalledWith(3, "user-human", true, expect.objectContaining({
+        textFragments: ["hello world", "KEKW"],
+        chatterUserId: "user-human",
+        chatterUserLogin: "fictional_viewer",
+        messageText: "hello world",
+      }));
     } finally {
       database.close();
     }

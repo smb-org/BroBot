@@ -34,7 +34,8 @@
     gap: var(--spacing-s3);
   }
 
-  .statistics-words__word-command-fields .ui-switch-row {
+  .statistics-words__word-command-fields .ui-switch-row,
+  .statistics-words__excluded-fields .ui-switch-row {
     min-height: 42px;
     grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--spacing-s2) var(--spacing-s3);
@@ -67,6 +68,34 @@
     align-content: flex-start;
     overflow: auto;
     scrollbar-gutter: stable;
+  }
+
+  .statistics-words__excluded-fields {
+    display: grid;
+    min-width: 0;
+    gap: var(--spacing-s3);
+  }
+
+  .statistics-words__excluded-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .statistics-words__excluded-fields .chips-input__control {
+    box-sizing: border-box;
+    height: 88px;
+    max-height: 88px;
+    align-content: flex-start;
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .statistics-words__ingest-settings-hint {
+    min-height: 1.35em;
+    margin: calc(-1 * var(--spacing-s2)) 0 0;
+    color: var(--color-text-3);
+    font-size: 12px;
+    line-height: 1.35;
   }
 
   .statistics-words__save { min-height: 42px; }

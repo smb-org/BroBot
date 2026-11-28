@@ -45,6 +45,7 @@ import {
 } from "../../src/modules/text_commands/contracts";
 import type { TextCommandKind, TextCommandResponseType, TextCommandStreamCondition } from "../../src/modules/text_commands/contracts";
 import { adsModule } from "../../src/modules/ads";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS } from "../../src/modules/statistics/domain";
 import type {
   ModuleActor,
   ModuleAction,
@@ -543,6 +544,8 @@ const expectedModuleSettings = {
       minimumChatStatus: "everyone",
     },
     ignoredWords: [],
+    excludedLogins: [...DEFAULT_STATISTICS_EXCLUDED_LOGINS],
+    countWordsOncePerPerson: false,
   },
   points: { currencyName: "Punkte", startBonus: 100, activityAmount: 5, windowMinutes: 10, dailyCap: 150, safetyNetEnabled: true, safetyNetAmount: 50, safetyNetThreshold: "min_stake" },
   weather: {},

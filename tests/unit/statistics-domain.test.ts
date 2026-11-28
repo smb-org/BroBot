@@ -5,6 +5,7 @@ import {
   foldStatisticsWord,
   addStatisticsWordCount,
   calculateStatisticsWordCount,
+  DEFAULT_STATISTICS_EXCLUDED_LOGINS,
   statisticsTextFragments,
   statisticsWordsExcluded,
   statisticsWindowStart,
@@ -79,29 +80,36 @@ describe("statistics window domain", () => {
     expect(details.get("fak")).toEqual({ count: 1, displayWord: "Faaak" });
   });
 
-  it("excludes command messages and known bot logins from word counting", () => {
+  it("excludes command messages and logins from the channel exclusion list", () => {
     expect(statisticsWordsExcluded({
       chatter_user_id: "fictional-viewer-1",
-      chatter_user_login: "frostfern",
-      chatter_user_name: "Frost Fern",
+      chatter_user_login: "viewer_anna",
+      chatter_user_name: "Viewer Anna",
       message: { text: "!wort faaak", fragments: [{ type: "text", text: "!wort faaak" }] },
       badges: [{ set_id: "subscriber" }],
-    })).toBe(true);
+    }, ["chat_bot_one"])).toBe(true);
     expect(statisticsWordsExcluded({
-      chatter_user_login: "NIGHTBOT",
+      chatter_user_login: "@CHAT_BOT_ONE",
       message: { text: "hello", fragments: [{ type: "text", text: "hello world" }] },
-    })).toBe(true);
+    }, ["chat_bot_one"])).toBe(true);
     expect(statisticsWordsExcluded({
       chatter_user_login: "fictional_viewer",
       message: { text: "hello", fragments: [{ type: "text", text: "hello world" }] },
-    })).toBe(false);
+    }, ["chat_bot_one"])).toBe(false);
+
+    const defaultLogin = DEFAULT_STATISTICS_EXCLUDED_LOGINS[0];
+    expect(defaultLogin).toBeDefined();
+    expect(statisticsWordsExcluded({
+      chatter_user_login: defaultLogin,
+      message: { text: "hello", fragments: [{ type: "text", text: "hello world" }] },
+    }, DEFAULT_STATISTICS_EXCLUDED_LOGINS)).toBe(true);
 
     const leadingWhitespaceCommand = {
       chatter_user_login: "fictional_viewer",
       message: { text: " !wort faaak", fragments: [{ type: "text", text: " !wort faaak" }] },
     };
-    expect(statisticsWordsExcluded(leadingWhitespaceCommand)).toBe(true);
-    expect(tokenizeStatisticsWordDetails(statisticsWordsExcluded(leadingWhitespaceCommand)
+    expect(statisticsWordsExcluded(leadingWhitespaceCommand, ["chat_bot_one"])).toBe(true);
+    expect(tokenizeStatisticsWordDetails(statisticsWordsExcluded(leadingWhitespaceCommand, ["chat_bot_one"])
       ? []
       : statisticsTextFragments(leadingWhitespaceCommand))).toEqual(new Map());
   });
