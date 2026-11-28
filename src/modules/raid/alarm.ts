@@ -59,6 +59,31 @@ const skippedDiagnostic = (reason: "stream_offline" | "module_disabled", action:
   detail: { reason, action },
 });
 
+const chatDiagnostic = (
+  result: Awaited<ReturnType<ModuleAlarmContext["sendChat"]>>,
+): ModuleDiagnostic | null => {
+  if (result.reason === "already_attempted") return null;
+  if (result.reason === "channel_paused" || result.reason === "channel_muted") {
+    return {
+      code: "host.action.suppressed" satisfies EventCode,
+      detail: { action: "chat", reason: result.reason },
+    };
+  }
+  if (result.sent) {
+    return { code: "host.chat.sent" satisfies EventCode, detail: result.detail ?? {} };
+  }
+  if (result.reason === "rate_limited") {
+    return {
+      code: "host.chat.skipped" satisfies EventCode,
+      detail: { reason: "automated_output_rate_limited", ...(result.detail ?? {}) },
+    };
+  }
+  return {
+    code: "host.chat.failed" satisfies EventCode,
+    detail: { reason: result.reason, ...(result.detail ?? {}) },
+  };
+};
+
 const sendShoutout = async (
   context: ModuleAlarmContext,
   payload: RaidAlarmPayload,
@@ -95,13 +120,10 @@ const sendShoutout = async (
   if (result.reason === "rate_limited" && !payload.retried) {
     const retryKey = `${alarmKey}:retry`;
     const retryPayload: RaidAlarmPayload = { ...payload, retried: true };
-    try {
-      await context.storage.put(`action:${retryKey}`, retryPayload);
-      await context.schedule(retryKey, Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS, undefined, null);
-      return;
-    } catch {
-      // The cooldown rejection is final when the alarm queue cannot accept the retry.
-    }
+    const retryAt = result.retryAt ?? Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
+    await context.storage.put(`action:${retryKey}`, retryPayload);
+    await context.schedule(retryKey, retryAt, undefined, null);
+    return;
   }
 
   await writeDiagnostic(context, payload.triggerId, {
@@ -146,15 +168,21 @@ export const handleRaidAlarm = async (
       payload.action.target,
       { automated: false },
     );
+    let diagnostic: ModuleDiagnostic | null;
     if (result.reason === "module_disabled") {
-      await writeDiagnostic(context, payload.triggerId, skippedDiagnostic("module_disabled", "welcome"));
+      diagnostic = skippedDiagnostic("module_disabled", "welcome");
     } else if (result.reason === "stale_before_send") {
       if (!await moduleEnabled(context)) {
-        await writeDiagnostic(context, payload.triggerId, skippedDiagnostic("module_disabled", "welcome"));
+        diagnostic = skippedDiagnostic("module_disabled", "welcome");
       } else if (await context.streamState() !== "online") {
-        await writeDiagnostic(context, payload.triggerId, skippedDiagnostic("stream_offline", "welcome"));
+        diagnostic = skippedDiagnostic("stream_offline", "welcome");
+      } else {
+        diagnostic = chatDiagnostic(result);
       }
+    } else {
+      diagnostic = chatDiagnostic(result);
     }
+    if (diagnostic !== null) await writeDiagnostic(context, payload.triggerId, diagnostic);
     await context.storage.delete(storageKey);
     return;
   }

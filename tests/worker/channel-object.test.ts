@@ -1130,6 +1130,19 @@ describe("ChannelObject realtime path", () => {
         };
         await scheduleAction(welcomeKey, welcomePayload, start + 10_000);
         await scheduleAction(shoutoutKey, shoutoutPayload, start + 20_000);
+        const retryKey = `${shoutoutKey}:retry`;
+        const scheduler = object as unknown as {
+          scheduleAlarmEntry: (...args: [string, string, number, ...unknown[]]) => Promise<void>;
+        };
+        const scheduleAlarmEntry = scheduler.scheduleAlarmEntry.bind(object);
+        let failRetryEnqueue = true;
+        vi.spyOn(scheduler, "scheduleAlarmEntry").mockImplementation(async (...args) => {
+          if (failRetryEnqueue && args[0] === `module:raid:${retryKey}`) {
+            failRetryEnqueue = false;
+            throw new Error("alarm enqueue unavailable");
+          }
+          await scheduleAlarmEntry(...args);
+        });
 
         await object.alarm();
         expect(mocks.helixRequest).not.toHaveBeenCalled();
@@ -1141,9 +1154,17 @@ describe("ChannelObject realtime path", () => {
         });
         vi.setSystemTime(start + 20_000);
         await object.alarm();
-        const retryKey = `${shoutoutKey}:retry`;
-        const alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
+        const retryStorageKey = `module:raid:${retryKey}`;
+        let alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
+        expect(alarmTableAfter429[retryStorageKey]).toBeUndefined();
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(2);
+
+        // The failed enqueue leaves the original job and its durable cooldown claim available to a rerun.
+        vi.setSystemTime(start + 80_000);
+        await object.alarm();
+        alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
         expect(alarmTableAfter429[`module:raid:${retryKey}`]?.deadline).toBe(start + 140_000);
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(2);
 
         vi.setSystemTime(start + 140_000);
         await object.alarm();

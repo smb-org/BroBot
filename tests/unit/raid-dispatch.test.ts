@@ -122,9 +122,19 @@ describe("Raid dispatch", () => {
         deadline: number,
         ownerRevision?: number,
         streamGeneration?: number | null,
-      ) => Promise<void>>().mockResolvedValue(undefined);
+      ) => Promise<void>>()
+        .mockRejectedValueOnce(new Error("alarm enqueue unavailable"))
+        .mockResolvedValue(undefined);
       const claimAutomatedChatOutput = vi.fn().mockResolvedValue(true);
-      const object = { writeModuleStorageValue, scheduleModuleAlarm, claimAutomatedChatOutput };
+      const claimRaidShoutout = vi.fn().mockResolvedValue({ claimed: true });
+      const finishRaidShoutoutClaim = vi.fn().mockResolvedValue(undefined);
+      const object = {
+        writeModuleStorageValue,
+        scheduleModuleAlarm,
+        claimAutomatedChatOutput,
+        claimRaidShoutout,
+        finishRaidShoutoutClaim,
+      };
       const environment = {
         DB: database as unknown as D1Database,
         TWITCH_CLIENT_ID: "client-id",
@@ -151,6 +161,11 @@ describe("Raid dispatch", () => {
       }, fetcher, [raidModule]);
 
       expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(claimRaidShoutout).toHaveBeenCalledWith("raid:raid-trigger:shoutout");
+      expect(finishRaidShoutoutClaim).toHaveBeenCalledWith(
+        "raid:raid-trigger:shoutout",
+        expect.objectContaining({ kind: "rate_limited", retryAt: expect.any(Number) as number }),
+      );
       expect(writeModuleStorageValue).toHaveBeenCalledWith("raid", "action:raid:raid-trigger:shoutout:retry", expect.objectContaining({
         triggerId: "raid-trigger",
         action: { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
@@ -164,6 +179,7 @@ describe("Raid dispatch", () => {
         undefined,
         null,
       );
+      expect(scheduleModuleAlarm).toHaveBeenCalledTimes(2);
       const scheduledAt = scheduleModuleAlarm.mock.calls[0]?.[3];
       expect(typeof scheduledAt).toBe("number");
       expect(scheduledAt).toBeGreaterThanOrEqual(scheduleStartedAt + 120_000);

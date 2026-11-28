@@ -26,13 +26,15 @@ const welcomePayload = (): RaidAlarmPayload => ({
 const makeAlarmContext = async (payloads: Readonly<Record<string, RaidAlarmPayload>>, overrides: {
   streamState?: "online" | "offline" | "unknown";
   sendShoutout?: ModuleAlarmContext["sendShoutout"];
+  schedule?: ModuleAlarmContext["schedule"];
+  values?: Map<string, unknown>;
 } = {}) => {
   const database = new TestD1Database();
   await insertChannel(database, "kanal-a");
   await database.prepare(
     "INSERT INTO channel_modules (channel_id, module_id, enabled, settings) VALUES (?, ?, 1, ?)",
   ).bind("kanal-a", raidModule.id, JSON.stringify(raidModule.defaultSettings)).run();
-  const values = new Map<string, unknown>(Object.entries(payloads).map(([key, payload]) => [`action:${key}`, payload]));
+  const values = overrides.values ?? new Map<string, unknown>(Object.entries(payloads).map(([key, payload]) => [`action:${key}`, payload]));
   const diagnostics: Array<{ triggerId: string; entries: readonly unknown[] }> = [];
   const context = {
     DB: database as unknown as D1Database,
@@ -45,8 +47,14 @@ const makeAlarmContext = async (payloads: Readonly<Record<string, RaidAlarmPaylo
       put: (key: string, value: unknown) => { values.set(key, value); return Promise.resolve(); },
       delete: (key: string) => Promise.resolve(values.delete(key)),
     },
-    schedule: vi.fn().mockResolvedValue(undefined),
-    sendChat: vi.fn().mockResolvedValue({ sent: true, reason: null, retryable: false, delivery: "delivered" as const }),
+    schedule: overrides.schedule ?? vi.fn().mockResolvedValue(undefined),
+    sendChat: vi.fn().mockResolvedValue({
+      sent: true,
+      reason: null,
+      retryable: false,
+      delivery: "delivered" as const,
+      detail: { text: "Welcome kind_raider!" },
+    }),
     sendShoutout: overrides.sendShoutout ?? vi.fn().mockResolvedValue({
       sent: true,
       reason: null,
@@ -69,7 +77,7 @@ afterEach(() => {
 describe("Raid action alarm", () => {
   it("sends delayed welcome chat with its stored text and target", async () => {
     const alarmKey = `raid:${TRIGGER_ID}:welcome`;
-    const { context, database } = await makeAlarmContext({ [alarmKey]: welcomePayload() });
+    const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: welcomePayload() });
     try {
       await handleRaidAlarm(context, alarmKey);
 
@@ -82,20 +90,103 @@ describe("Raid action alarm", () => {
         { automated: false },
       );
       expect(context.sendChat).toHaveBeenCalledTimes(1);
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{ code: "host.chat.sent", detail: { text: "Welcome kind_raider!" } }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
     } finally {
       database.close();
     }
   });
 
-  it("sends delayed shoutout through the host alarm capability", async () => {
+  it("records a delayed welcome rejection before consuming its payload", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:welcome`;
+    const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: welcomePayload() });
+    vi.mocked(context.sendChat).mockResolvedValue({
+      sent: false,
+      reason: "twitch_error",
+      retryable: false,
+      delivery: "failed",
+      detail: { text: "Welcome kind_raider!", status: 500, twitchMessage: "Chat unavailable" },
+    });
+    try {
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{
+          code: "host.chat.failed",
+          detail: { reason: "twitch_error", text: "Welcome kind_raider!", status: 500, twitchMessage: "Chat unavailable" },
+        }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("records delayed welcome suppression before consuming its payload", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:welcome`;
+    const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: welcomePayload() });
+    vi.mocked(context.sendChat).mockResolvedValue({
+      sent: false,
+      reason: "channel_muted",
+      retryable: false,
+      delivery: "not_attempted",
+      detail: { text: "Welcome kind_raider!" },
+    });
+    try {
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{ code: "host.action.suppressed", detail: { action: "chat", reason: "channel_muted" } }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("records a delayed shoutout success through the host alarm capability", async () => {
     const alarmKey = `raid:${TRIGGER_ID}:shoutout`;
     const sendShoutout = vi.fn().mockResolvedValue({ sent: true, reason: null, detail: { from: "kanal-a", to: TARGET_ID } });
-    const { context, database } = await makeAlarmContext({ [alarmKey]: shoutoutPayload() }, { sendShoutout });
+    const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: shoutoutPayload() }, { sendShoutout });
     try {
       await handleRaidAlarm(context, alarmKey);
 
       expect(sendShoutout).toHaveBeenCalledWith(TARGET_ID, alarmKey);
       expect(sendShoutout).toHaveBeenCalledTimes(1);
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{ code: "host.shoutout.sent", detail: { from: "kanal-a", to: TARGET_ID, toLogin: SOURCE_LOGIN } }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
+    } finally {
+      database.close();
+    }
+  });
+
+  it("records a delayed shoutout failure before consuming its payload", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:shoutout`;
+    const sendShoutout = vi.fn().mockResolvedValue({
+      sent: false,
+      reason: "app_token_unavailable",
+      detail: { from: "kanal-a", to: TARGET_ID },
+    });
+    const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: shoutoutPayload() }, { sendShoutout });
+    try {
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{
+          code: "host.shoutout.failed",
+          detail: { cause: "app_token_unavailable", from: "kanal-a", to: TARGET_ID, toLogin: SOURCE_LOGIN },
+        }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
     } finally {
       database.close();
     }
@@ -159,6 +250,54 @@ describe("Raid action alarm", () => {
       }));
     } finally {
       database.close();
+    }
+  });
+
+  it("recovers a persisted cooldown after an enqueue failure without posting again", async () => {
+    vi.useFakeTimers();
+    const attemptTime = Date.parse("2026-10-01T10:00:00.000Z");
+    const retryAt = attemptTime + 120_000;
+    vi.setSystemTime(attemptTime);
+    const alarmKey = `raid:${TRIGGER_ID}:shoutout`;
+    const retryKey = `${alarmKey}:retry`;
+    const values = new Map<string, unknown>([[alarmStorageKey(alarmKey), shoutoutPayload()]]);
+    let cooldownClaimPersisted = false;
+    let postCount = 0;
+    const detail = { from: "kanal-a", to: TARGET_ID };
+    const sendShoutout = vi.fn((_target: string, key: string) => {
+      if (key === alarmKey && !cooldownClaimPersisted) {
+        postCount += 1;
+        cooldownClaimPersisted = true;
+        return Promise.resolve({ sent: false, reason: "rate_limited", retryAt, detail });
+      }
+      if (key === alarmKey) {
+        return Promise.resolve({ sent: false, reason: "rate_limited", retryAt, detail });
+      }
+      postCount += 1;
+      return Promise.resolve({ sent: true, reason: null, detail });
+    });
+    const failedSchedule = vi.fn<ModuleAlarmContext["schedule"]>()
+      .mockRejectedValueOnce(new Error("alarm queue unavailable"))
+      .mockResolvedValue(undefined);
+    const first = await makeAlarmContext({}, { values, sendShoutout, schedule: failedSchedule });
+    const recoveredSchedule = vi.fn<ModuleAlarmContext["schedule"]>().mockResolvedValue(undefined);
+    const restarted = await makeAlarmContext({}, { values, sendShoutout, schedule: recoveredSchedule });
+    try {
+      await expect(handleRaidAlarm(first.context, alarmKey)).rejects.toThrow("alarm queue unavailable");
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(true);
+      expect(values.get(alarmStorageKey(retryKey))).toEqual(shoutoutPayload(true));
+
+      await handleRaidAlarm(restarted.context, alarmKey);
+      expect(postCount).toBe(1);
+      expect(recoveredSchedule).toHaveBeenCalledWith(retryKey, retryAt, undefined, null);
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
+
+      await handleRaidAlarm(restarted.context, retryKey);
+      expect(postCount).toBe(2);
+      expect(values.has(alarmStorageKey(retryKey))).toBe(false);
+    } finally {
+      first.database.close();
+      restarted.database.close();
     }
   });
 

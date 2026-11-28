@@ -5,8 +5,9 @@ const MODULE_ALARM_SEND_CLAIM_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export type ModuleAlarmDelivery = "sent" | "rejected" | "ambiguous";
 export type ModuleAlarmSendClaim = {
-  status: "sending" | "sent";
+  status: "sending" | "sent" | "rate_limited";
   at: number;
+  retryAt?: number;
   welcomeClaimId?: string;
   welcomeOperationId?: string;
 };
@@ -73,6 +74,21 @@ export const finishModuleAlarmSend = async (
   await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
 });
 
+/** Records a known cooldown rejection with its retry time before its alarm is enqueued. */
+export const markModuleAlarmSendRateLimited = async (
+  storage: ClaimStorage,
+  occurrenceKey: string,
+  now: number,
+  retryAt: number,
+): Promise<void> => storage.transaction(async (transaction) => {
+  const stored = await transaction.get(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY);
+  const claims = isRecord(stored) ? stored : {};
+  const current = claims[occurrenceKey];
+  if (!isRecord(current) || current.status !== "sending") return;
+  claims[occurrenceKey] = { status: "rate_limited", at: now, retryAt } satisfies ModuleAlarmSendClaim;
+  await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
+});
+
 export const readModuleAlarmSendClaim = async (
   storage: ClaimStorage,
   occurrenceKey: string,
@@ -80,10 +96,13 @@ export const readModuleAlarmSendClaim = async (
   const stored = await storage.get(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY);
   if (!isRecord(stored)) return null;
   const claim = stored[occurrenceKey];
-  if (!isRecord(claim) || (claim.status !== "sending" && claim.status !== "sent") || typeof claim.at !== "number") return null;
+  if (!isRecord(claim) ||
+      (claim.status !== "sending" && claim.status !== "sent" && claim.status !== "rate_limited") ||
+      typeof claim.at !== "number") return null;
   return {
     status: claim.status,
     at: claim.at,
+    ...(typeof claim.retryAt === "number" ? { retryAt: claim.retryAt } : {}),
     ...(typeof claim.welcomeClaimId === "string" ? { welcomeClaimId: claim.welcomeClaimId } : {}),
     ...(typeof claim.welcomeOperationId === "string" ? { welcomeOperationId: claim.welcomeOperationId } : {}),
   };

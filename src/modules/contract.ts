@@ -923,6 +923,7 @@ export interface ModuleAlarmContext {
     sent: boolean;
     reason: string | null;
     detail: Readonly<Record<string, string | number | boolean | null>>;
+    retryAt?: number;
   }>;
   /** Worker bindings for modules whose serialized lifecycle calls use Helix. */
   environment?: Env;
@@ -1061,6 +1062,7 @@ export interface ModuleAlarmContext {
     reason: string | null;
     retryable: boolean;
     delivery: "delivered" | "rate_limited" | "ambiguous" | "not_attempted" | "failed";
+    detail?: Readonly<Record<string, string | number | boolean | null>>;
     attemptedAt?: number;
     postedWelcomeClaimId?: string;
     postedWelcomeOperationId?: string;

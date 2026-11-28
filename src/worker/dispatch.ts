@@ -451,6 +451,7 @@ const scheduleRaidShoutoutRetry = async (
   triggerId: string | undefined,
   targetChannelId: string,
   targetLogin: string | undefined,
+  retryAt: number,
 ): Promise<boolean> => {
   if (environment.CHANNEL === undefined || triggerId === undefined || triggerId.trim().length === 0) return false;
   const alarmKey = `raid:${triggerId}:shoutout:retry`;
@@ -459,20 +460,23 @@ const scheduleRaidShoutoutRetry = async (
     : { kind: "shoutout", targetChannelId, targetLogin };
   const payload: RaidAlarmPayload = { triggerId, action, retried: true };
   const object = environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId));
-  try {
-    await object.writeModuleStorageValue("raid", `action:${alarmKey}`, payload);
-    await object.scheduleModuleAlarm(
-      "raid",
-      RAID_ACTION_ALARM_HANDLER,
-      alarmKey,
-      Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS,
-      undefined,
-      null,
-    );
-    return true;
-  } catch {
-    return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await object.writeModuleStorageValue("raid", `action:${alarmKey}`, payload);
+      await object.scheduleModuleAlarm(
+        "raid",
+        RAID_ACTION_ALARM_HANDLER,
+        alarmKey,
+        retryAt,
+        undefined,
+        null,
+      );
+      return true;
+    } catch {
+      // Immediate dispatch has no original alarm to rerun if its first enqueue fails.
+    }
   }
+  return false;
 };
 
 // The `ursache`/`typ`/`meldung` detail keys below stay: they land in
@@ -720,16 +724,55 @@ const runActions = async (
             continue;
           }
         }
-        const result = await sendShoutout(environment, channelId, targetChannelId, fetcher);
+        const raidAlarmKey = triggerId === undefined || triggerId.trim().length === 0
+          ? undefined
+          : `raid:${triggerId}:shoutout`;
+        const raidObject = module.id === "raid" && raidAlarmKey !== undefined && environment.CHANNEL !== undefined
+          ? environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId))
+          : undefined;
+        let raidClaim:
+          | { claimed: true }
+          | { claimed: false; reason: "already_attempted" }
+          | { claimed: false; reason: "rate_limited"; retryAt: number }
+          | undefined;
+        const claimBeforePost = raidObject === undefined || raidAlarmKey === undefined
+          ? undefined
+          : async (): Promise<boolean> => {
+            raidClaim = await raidObject.claimRaidShoutout(raidAlarmKey);
+            return raidClaim.claimed;
+          };
+        const result = await sendShoutout(environment, channelId, targetChannelId, fetcher, claimBeforePost);
+        if (raidClaim !== undefined && "reason" in raidClaim && raidClaim.reason === "rate_limited") {
+          await scheduleRaidShoutoutRetry(
+            environment,
+            channelId,
+            triggerId,
+            targetChannelId,
+            targetLogin,
+            raidClaim.retryAt,
+          );
+          continue;
+        }
+        if (raidClaim !== undefined && !raidClaim.claimed) continue;
         const successDetail = targetLogin === undefined ? result.detail : { ...result.detail, toLogin: targetLogin };
         if (result.sent) {
+          if (raidClaim?.claimed === true && raidAlarmKey !== undefined && raidObject !== undefined) {
+            await raidObject.finishRaidShoutoutClaim(raidAlarmKey, { kind: "sent" });
+          }
           diagnostics.push({ code: "host.shoutout.sent" satisfies EventCode, detail: successDetail });
-        } else if (module.id === "raid" && result.reason === "rate_limited" && await scheduleRaidShoutoutRetry(
+        } else if (module.id === "raid" && result.reason === "rate_limited" && raidClaim?.claimed === true &&
+            raidAlarmKey !== undefined && raidObject !== undefined) {
+          const retryAt = Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
+          await raidObject.finishRaidShoutoutClaim(raidAlarmKey, { kind: "rate_limited", retryAt });
+          await scheduleRaidShoutoutRetry(environment, channelId, triggerId, targetChannelId, targetLogin, retryAt);
+          continue;
+        } else if (module.id === "raid" && result.reason === "rate_limited" && raidClaim === undefined && await scheduleRaidShoutoutRetry(
           environment,
           channelId,
           triggerId,
           targetChannelId,
           targetLogin,
+          Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS,
         )) {
           continue;
         } else {

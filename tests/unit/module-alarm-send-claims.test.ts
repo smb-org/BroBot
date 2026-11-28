@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   claimModuleAlarmSend,
   finishModuleAlarmSend,
+  markModuleAlarmSendRateLimited,
   readModuleAlarmSendClaim,
   type ClaimStorage,
 } from "../../src/worker/durable/module-alarm-send-claims";
@@ -57,6 +58,21 @@ describe("module alarm send claims", () => {
     expect(await claimAutomatedChatOutput(storage, 15_000)).toBe(true);
     expect(await claimModuleAlarmSend(storage, "second", 19_999)).toBe("rate_limited");
     expect(await claimModuleAlarmSend(storage, "second", 20_000)).toBe(true);
+  });
+
+  it("keeps a cooldown deadline with the shoutout claim for enqueue recovery", async () => {
+    const storage = storageFor();
+    const retryAt = 10_000 + 120_000;
+
+    expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_000, undefined, { automated: false })).toBe(true);
+    await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt);
+
+    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toEqual({
+      status: "rate_limited",
+      at: 10_001,
+      retryAt,
+    });
+    expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_002, undefined, { automated: false })).toBe(false);
   });
 
   it("claims eight direct replies without spending the automated allowance and never reclaims them", async () => {
