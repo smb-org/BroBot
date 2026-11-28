@@ -244,6 +244,7 @@ describe("dashboard locale", () => {
       "discord.chat_hint_sent", "discord.disconnect_finished", "discord.disconnect_given_up", "discord.mapping_changed",
       "discord.mapping_lock_cleared", "discord.mapping_lock_set", "discord.reconcile.summary", "discord.server_lock_cleared",
       "discord.server_lock_set", "discord.teardown_finished", "discord.token_lock_cleared", "discord.token_lock_set",
+      "emote_slots.payout_rate_locked",
     ];
 
     expect(Object.keys(eventToneEntries).sort((a, b) => a.localeCompare(b))).toEqual([...codes].sort((a, b) => a.localeCompare(b)));
