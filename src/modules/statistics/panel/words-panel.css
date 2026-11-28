@@ -34,7 +34,8 @@
     gap: var(--spacing-s3);
   }
 
-  .statistics-words__word-command-fields .ui-switch-row {
+  .statistics-words__word-command-fields .ui-switch-row,
+  .statistics-words__excluded-fields .ui-switch-row {
     min-height: 42px;
     grid-template-columns: minmax(0, 1fr) auto;
     padding: var(--spacing-s2) var(--spacing-s3);
@@ -43,16 +44,25 @@
     background: var(--color-well);
   }
 
+  /* The switch has no lock reason here; drop the reserved line that left empty space below the description. */
+  .statistics-words__excluded-fields .ui-switch-row .ui-locked-reason--reserved { display: none; }
+
   .statistics-words__number-fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--spacing-s3);
   }
 
-  /* Reserved so a load error never pushes the field down. */
-  .statistics-words__settings-error-slot { min-height: 28px; }
+  /* Zero-height anchor: a load error overlays the content instead of pushing it down. */
+  .statistics-words__settings-error-slot { position: relative; height: 0; }
 
   .statistics-words__settings-error {
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    z-index: 1;
+    padding: var(--spacing-s1) 0;
+    background: var(--color-surface);
     display: flex;
     align-items: center;
     gap: var(--spacing-s2);
@@ -67,6 +77,34 @@
     align-content: flex-start;
     overflow: auto;
     scrollbar-gutter: stable;
+  }
+
+  .statistics-words__excluded-fields {
+    display: grid;
+    min-width: 0;
+    gap: var(--spacing-s3);
+  }
+
+  .statistics-words__excluded-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .statistics-words__excluded-fields .chips-input__control {
+    box-sizing: border-box;
+    height: 88px;
+    max-height: 88px;
+    align-content: flex-start;
+    overflow: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .statistics-words__ingest-settings-hint {
+    min-height: 1.35em;
+    margin: calc(-1 * var(--spacing-s2)) 0 0;
+    color: var(--color-text-3);
+    font-size: 12px;
+    line-height: 1.35;
   }
 
   .statistics-words__save { min-height: 42px; }

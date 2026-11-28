@@ -6,6 +6,7 @@ import { runModuleQueryWrite, useDashboardQueryClient, useModuleQuery } from "..
 import { Button, ChipsInput, ConfirmDialog, Dialog, Field, Icon, SaveStatus, SegmentChoice, Select, SwitchRow, UnitInput, registerDashboardNavigationGuard, useDraft, useDraftGuard } from "../../../dashboard/ui";
 import type { ModulePanelProperties } from "../../contract";
 import { statisticsSettingsSchema, type StatisticsSettings, type StatisticsWordsResponse } from "../contracts";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS, normalizeStatisticsLogin } from "../domain";
 import { loadStatisticsSettings, loadStatisticsWords, saveStatisticsSettings, statisticsSettingsErrorCode, type StatisticsSettingsState } from "./service";
 import { statisticsWordsPanelTexts } from "./words-locale";
 import "./words-panel.css";
@@ -45,7 +46,7 @@ const skeletonRows = Array.from({ length: 12 }, (_unused, index) => index);
 
 export function StatisticsWordsPanel({ channelId, language = "de", canManage = false, headerActionsTarget }: ModulePanelProperties): ReactElement {
   const labels = statisticsWordsPanelTexts(language);
-  const [settingsDialog, setSettingsDialog] = useState<"ignoredWords" | "wordCommand" | null>(null);
+  const [settingsDialog, setSettingsDialog] = useState<"excludedLogins" | "ignoredWords" | "wordCommand" | null>(null);
   const queryClient = useDashboardQueryClient();
   const [searchDraft, setSearchDraft] = useState("");
   const [search, setSearch] = useState("");
@@ -104,6 +105,22 @@ export function StatisticsWordsPanel({ channelId, language = "de", canManage = f
     setSettingsSaveError(undefined);
     settingsDraft.setValue((current) => ({ ...current, ignoredWords: values }));
   };
+  const updateExcludedLogins = (values: string[]): void => {
+    setSettingsSaved(false);
+    setSettingsSaveError(undefined);
+    settingsDraft.setValue((current) => ({ ...current, excludedLogins: values }));
+  };
+  const restoreExcludedLoginSuggestions = (): void => {
+    const current = settingsDraft.value.excludedLogins;
+    const missing = DEFAULT_STATISTICS_EXCLUDED_LOGINS.filter((login) => !current.includes(login));
+    if (current.length + missing.length > 100) return;
+    setSettingsSaved(false);
+    setSettingsSaveError(undefined);
+    settingsDraft.setValue((value) => ({
+      ...value,
+      excludedLogins: [...new Set([...value.excludedLogins, ...DEFAULT_STATISTICS_EXCLUDED_LOGINS])],
+    }));
+  };
   const discardSettings = useCallback((): void => {
     settingsDraft.reset();
     setSettingsSaved(false);
@@ -145,14 +162,18 @@ export function StatisticsWordsPanel({ channelId, language = "de", canManage = f
   const navigationLabels = dashboardTexts(language).module;
   const closeSettingsDialog = (): void => { draftGuard.guardSwitch(() => { setSettingsDialog(null); }); };
   const hiddenCount = settingsQuery.data?.settings.ignoredWords.length ?? 0;
+  const excludedCount = settingsQuery.data?.settings.excludedLogins.length ?? 0;
   const hiddenButton = <Button variant="neutral" icon="eye-off" ariaHasPopup="dialog" ariaExpanded={settingsDialog === "ignoredWords"} onClick={() => { setSettingsDialog("ignoredWords"); }}>
     {labels.hiddenWordsButton(formatNumber.format(hiddenCount))}
+  </Button>;
+  const excludedUsersButton = <Button variant="neutral" ariaHasPopup="dialog" ariaExpanded={settingsDialog === "excludedLogins"} onClick={() => { setSettingsDialog("excludedLogins"); }}>
+    {labels.excludedUsersButton(formatNumber.format(excludedCount))}
   </Button>;
   const wordCommand = settingsDraft.value.wordCommand;
   const wordCommandButton = <Button variant="neutral" icon="tabMessages" ariaHasPopup="dialog" ariaExpanded={settingsDialog === "wordCommand"} onClick={() => { setSettingsDialog("wordCommand"); }}>
     {labels.wordCommandSettingsButton(wordCommand.command)}
   </Button>;
-  const headerButtons = <div className="statistics-words__header-buttons">{hiddenButton}{wordCommandButton}</div>;
+  const headerButtons = <div className="statistics-words__header-buttons">{excludedUsersButton}{hiddenButton}{wordCommandButton}</div>;
   const validCommandToken = /^![a-z0-9_]{2,24}$/u.test(wordCommand.command);
   const settingsDisabled = !canManage || settingsPending || settingsQuery.data === undefined;
   const statusOptions = [
@@ -167,14 +188,16 @@ export function StatisticsWordsPanel({ channelId, language = "de", canManage = f
     {headerActionsTarget === undefined ? headerButtons : headerActionsTarget === null ? null : createPortal(headerButtons, headerActionsTarget)}
     <Dialog
       opened={settingsDialog !== null}
-      title={settingsDialog === "wordCommand" ? labels.wordCommandSettingsTitle : labels.ignoredWordsTitle}
+      title={settingsDialog === "wordCommand" ? labels.wordCommandSettingsTitle
+        : settingsDialog === "excludedLogins" ? labels.excludedUsersTitle : labels.ignoredWordsTitle}
       onClose={closeSettingsDialog}
       pending={settingsPending}
       className="statistics-words__dialog"
     >
       <div className="statistics-words__dialog-body">
         <p className="statistics-words__dialog-description">
-          {settingsDialog === "wordCommand" ? labels.wordCommandSettingsDescription : labels.ignoredWordsDescription}
+          {settingsDialog === "wordCommand" ? labels.wordCommandSettingsDescription
+            : settingsDialog === "excludedLogins" ? labels.excludedUsersDescription : labels.ignoredWordsDescription}
         </p>
         <div className="statistics-words__settings-error-slot">
           {settingsQuery.isError ? <div className="statistics-words__settings-error" role="alert">
@@ -249,7 +272,7 @@ export function StatisticsWordsPanel({ channelId, language = "de", canManage = f
               settingsDraft.setValue((current) => ({ ...current, wordCommand: { ...current.wordCommand, minimumChatStatus } }));
             }}
           />
-        </div> : <div aria-busy={settingsQuery.isLoading} className="statistics-words__ignored-input">
+        </div> : settingsDialog === "ignoredWords" ? <div aria-busy={settingsQuery.isLoading} className="statistics-words__ignored-input">
           <ChipsInput
             label={labels.ignoredWordsLabel}
             values={settingsDraft.value.ignoredWords}
@@ -263,6 +286,43 @@ export function StatisticsWordsPanel({ channelId, language = "de", canManage = f
             listLabel={labels.ignoredWordsList}
             max={200}
           />
+        </div> : <div aria-busy={settingsQuery.isLoading} className="statistics-words__excluded-fields">
+          <div className="statistics-words__excluded-actions">
+            <Button
+              variant="neutral"
+              onClick={restoreExcludedLoginSuggestions}
+              disabled={settingsDisabled || settingsDraft.value.excludedLogins.length + DEFAULT_STATISTICS_EXCLUDED_LOGINS.filter(
+                (login) => !settingsDraft.value.excludedLogins.includes(login),
+              ).length > 100}
+            >
+              {labels.restoreExcludedLoginSuggestions}
+            </Button>
+          </div>
+          <ChipsInput
+            label={labels.excludedLoginsLabel}
+            values={settingsDraft.value.excludedLogins}
+            onChange={updateExcludedLogins}
+            placeholder={labels.excludedLoginsPlaceholder}
+            normalize={normalizeStatisticsLogin}
+            validate={(login) => /^[a-z0-9_]{1,25}$/u.test(login) ? null : labels.excludedLoginsLimit}
+            removeLabel={labels.removeExcludedLogin}
+            disabled={settingsDisabled}
+            messages={labels.excludedLoginsMessages}
+            listLabel={labels.excludedLoginsList}
+            max={100}
+          />
+          <SwitchRow
+            label={labels.countWordsOncePerPerson}
+            description={labels.countWordsOncePerPersonDescription}
+            checked={settingsDraft.value.countWordsOncePerPerson}
+            disabled={settingsDisabled}
+            onChange={(countWordsOncePerPerson) => {
+              setSettingsSaved(false);
+              setSettingsSaveError(undefined);
+              settingsDraft.setValue((current) => ({ ...current, countWordsOncePerPerson }));
+            }}
+          />
+          <p className="statistics-words__ingest-settings-hint">{labels.ingestSettingsHint}</p>
         </div>}
         <div className="statistics-words__save">
           <SaveStatus

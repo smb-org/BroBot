@@ -365,6 +365,36 @@ describe("temporary VIP channel-points action on local D1", () => {
       });
   });
 
+  it("refunds a grant rejected by the concurrent limit with the localized explanation", async () => {
+    const settings = { ...DEFAULT_TEMP_VIPS_SETTINGS, maximumConcurrent: 1 };
+    const channelId = await createChannel({ settings });
+    await withChannelPointsStore(channelId, {
+      get: vi.fn().mockResolvedValue({ ok: true as const, isVip: false }),
+      add: addMock(),
+      remove: vi.fn().mockResolvedValue({ ok: true as const }),
+    }, (state) => {
+      state.storage.sql.exec(
+        `INSERT INTO temp_vips
+          (user_id, user_login, user_display_name, expires_at, granted_at, source)
+         VALUES ('existing_viewer', 'existing_viewer', 'Existing Viewer', ?, ?, 'dashboard')`,
+        new Date(Date.parse(baseNow) + 24 * 60 * 60_000).toISOString(),
+        baseNow,
+      );
+      return Promise.resolve();
+    });
+
+    await expect(runAction(channelId, { settings }, "redemption_limited", { durationDays: 7 }, "vip_limited"))
+      .resolves.toMatchObject({
+        outcome: {
+          refund: {
+            de: "Gerade sind schon 1 temporäre VIPs vergeben. Versuch es später noch einmal.",
+            en: "There are already 1 temporary VIPs. Please try again later.",
+          },
+        },
+        results: [{ status: "limit_reached", limit: 1 }],
+      });
+  });
+
   it("refunds when Twitch reports that the target is already a VIP", async () => {
     const channelId = await createChannel();
     const get = vi.fn().mockResolvedValue({ ok: true as const, isVip: true });

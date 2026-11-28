@@ -70,7 +70,7 @@ const makeContext = (options: {
   mode?: "observe" | "managed";
   lookup?: (login: string) => Promise<typeof target | null>;
   list?: () => Promise<ModuleTempVipRow[]>;
-  grant?: (request: unknown) => Promise<{ status: string; row?: ModuleTempVipRow; allowedDurationMs?: number; reason?: string }>;
+  grant?: (request: unknown) => Promise<{ status: string; row?: ModuleTempVipRow; allowedDurationMs?: number; limit?: number; reason?: string }>;
   end?: (request: unknown) => Promise<{ status: string; reason?: string }>;
 } = {}): ModuleExecutionContext => ({
   channelLanguage: vi.fn(() => Promise.resolve(options.language ?? "en")),
@@ -128,6 +128,36 @@ describe("temporary VIP chat commands", () => {
     await processTempVipsChatMessage(makeEvent("!vip @gamer", ["moderator"], settings), context);
 
     expect(context.tempVips.grant).toHaveBeenCalledWith(expect.objectContaining({ durationMs: 3 * 24 * 60 * 60_000 }));
+  });
+
+  it("passes the regrant and concurrent limit settings to the grant store", async () => {
+    const context = makeContext();
+    const settings: TempVipsSettings = {
+      ...DEFAULT_TEMP_VIPS_SETTINGS,
+      regrantMode: "replace",
+      maximumConcurrent: 12,
+    };
+
+    await processTempVipsChatMessage(makeEvent("!vip @gamer", ["moderator"], settings), context);
+
+    expect(context.tempVips.grant).toHaveBeenCalledWith(expect.objectContaining({
+      regrantMode: "replace",
+      maximumConcurrent: 12,
+    }));
+  });
+
+  it("explains a reached concurrent limit in the channel language", async () => {
+    const context = makeContext({
+      language: "de",
+      grant: () => Promise.resolve({ status: "limit_reached", limit: 3 }),
+    });
+
+    const result = await processTempVipsChatMessage(makeEvent("!vip @gamer"), context);
+
+    expect(result.actions).toContainEqual(expect.objectContaining({
+      kind: "chat",
+      text: "Gerade sind schon 3 temporäre VIPs vergeben. Versuch es später noch einmal.",
+    }));
   });
 
   it("does not run moderator commands for viewers", async () => {

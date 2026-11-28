@@ -89,9 +89,12 @@ const grantReply = (
   timeZone: string,
   settings: TempVipsSettings,
 ): ModuleResult => {
-  if ((result.status === "granted" || result.status === "extended") && result.row !== undefined && result.row.expiresAt !== null) {
+  if ((result.status === "granted" || result.status === "extended" || result.status === "replaced") &&
+      result.row !== undefined && result.row.expiresAt !== null) {
     const expiresAt = formatTempVipExpiry(result.row.expiresAt, language, timeZone);
-    return directChat(event, tempVipChatText(language, result.status, login, expiresAt));
+    const replyKey = result.status === "replaced" ? "replaced"
+      : result.status === "extended" ? "extended" : "granted";
+    return directChat(event, tempVipChatText(language, replyKey, login, expiresAt));
   }
   if (result.status === "already_vip") return directChat(event, tempVipChatText(language, "alreadyVip", login));
   if (result.status === "permanent_vip") return directChat(event, tempVipChatText(language, "trackedPermanent", login));
@@ -99,6 +102,9 @@ const grantReply = (
   if (result.status === "maximum_exceeded") {
     const duration = formatTempVipAllowedDuration(result.allowedDurationMs ?? settings.maximumDurationDays * DAY_MS, language);
     return directChat(event, tempVipChatText(language, "maximumExceeded", duration));
+  }
+  if (result.status === "limit_reached") {
+    return directChat(event, tempVipChatText(language, "limitReached", result.limit ?? settings.maximumConcurrent ?? 1));
   }
   if (result.status === "queued") return directChat(event, tempVipChatText(language, "queued", login));
   if (result.status === "rejected") return directChat(event, tempVipChatText(language, "rejected", resultReasonText(result.reason, language)));
@@ -254,11 +260,12 @@ export const processTempVipsChatMessage = async (
         grantedBy,
         durationMs,
         maximumRemainingMs: event.settings.maximumDurationDays * DAY_MS,
+        regrantMode: event.settings.regrantMode,
         intentAt: event.receivedAt,
         expiresAt: new Date(Date.parse(event.receivedAt) + durationMs).toISOString(),
       });
       if (result.status === "intent_recorded") return directChat(event, tempVipChatText(language, "observeVipRequired", resolution.person.login));
-      if (result.status === "extended" || result.status === "maximum_exceeded" ||
+      if (result.status === "extended" || result.status === "replaced" || result.status === "maximum_exceeded" ||
           result.status === "permanent_vip" || result.status === "unclassified_vip") {
         return grantReply(event, resolution.person.login, result, language, timeZone, event.settings);
       }
@@ -275,6 +282,8 @@ export const processTempVipsChatMessage = async (
       durationMs,
       maximumRemainingMs: event.settings.maximumDurationDays * DAY_MS,
       source: "command",
+      regrantMode: event.settings.regrantMode,
+      maximumConcurrent: event.settings.maximumConcurrent,
     });
     return grantReply(event, resolution.person.login, result, language, timeZone, event.settings);
   } catch {

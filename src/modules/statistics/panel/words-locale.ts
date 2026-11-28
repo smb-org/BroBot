@@ -20,6 +20,19 @@ export interface StatisticsWordsPanelTexts {
   removeIgnoredWord: (word: string) => string;
   ignoredWordsMessages: ChipsInputMessages;
   ignoredWordsLimit: string;
+  excludedUsersButton: (count: string) => string;
+  excludedUsersTitle: string;
+  excludedUsersDescription: string;
+  excludedLoginsLabel: string;
+  excludedLoginsPlaceholder: string;
+  excludedLoginsList: string;
+  removeExcludedLogin: (login: string) => string;
+  excludedLoginsMessages: ChipsInputMessages;
+  excludedLoginsLimit: string;
+  restoreExcludedLoginSuggestions: string;
+  countWordsOncePerPerson: string;
+  countWordsOncePerPersonDescription: string;
+  ingestSettingsHint: string;
   wordCommandSettingsButton: (token: string) => string;
   wordCommandSettingsTitle: string;
   wordCommandSettingsDescription: string;
@@ -86,6 +99,23 @@ const texts: Readonly<Record<ModuleLanguage, StatisticsWordsPanelTexts>> = {
       duplicateWarning: (entry) => `${entry} ist bereits ausgeblendet.`,
     },
     ignoredWordsLimit: "Wörter dürfen höchstens 40 Zeichen lang sein.",
+    excludedUsersButton: (count) => `Ausgeschlossene Nutzer · ${count}`,
+    excludedUsersTitle: "Ausgeschlossene Nutzer",
+    excludedUsersDescription: "Nachrichten dieser Logins werden nicht in die Wortzählung aufgenommen.",
+    excludedLoginsLabel: "Logins hinzufügen oder entfernen",
+    excludedLoginsPlaceholder: "Login eingeben und Enter drücken",
+    excludedLoginsList: "Ausgeschlossene Logins",
+    removeExcludedLogin: (login) => `${login} entfernen`,
+    excludedLoginsMessages: {
+      countLabel: (count, maximum) => `${String(count)} / ${String(maximum)}`,
+      atLimitHint: "Du kannst höchstens 100 Logins ausschließen.",
+      duplicateWarning: (entry) => `${entry} ist bereits ausgeschlossen.`,
+    },
+    excludedLoginsLimit: "Logins dürfen 1 bis 25 Buchstaben, Zahlen oder Unterstriche enthalten.",
+    restoreExcludedLoginSuggestions: "Vorschläge wiederherstellen",
+    countWordsOncePerPerson: "Jedes Wort pro Person nur einmal zählen",
+    countWordsOncePerPersonDescription: "Wiederholungen derselben Person zählen im Fünf-Minuten-Fenster nicht erneut.",
+    ingestSettingsHint: "Gilt ab jetzt für neue Nachrichten.",
     wordCommandSettingsButton: (token) => `Befehl ${token}`,
     wordCommandSettingsTitle: "Wortbefehl",
     wordCommandSettingsDescription: "Aktiviere den Chatbefehl und lege Zugriffsstatus sowie Abklingzeiten fest.",
@@ -150,6 +180,23 @@ const texts: Readonly<Record<ModuleLanguage, StatisticsWordsPanelTexts>> = {
       duplicateWarning: (entry) => `${entry} is already hidden.`,
     },
     ignoredWordsLimit: "Words can be up to 40 characters long.",
+    excludedUsersButton: (count) => `Excluded users · ${count}`,
+    excludedUsersTitle: "Excluded users",
+    excludedUsersDescription: "Messages from these logins are left out of word counts.",
+    excludedLoginsLabel: "Add or remove logins",
+    excludedLoginsPlaceholder: "Enter a login and press Enter",
+    excludedLoginsList: "Excluded logins",
+    removeExcludedLogin: (login) => `Remove ${login}`,
+    excludedLoginsMessages: {
+      countLabel: (count, maximum) => `${String(count)} / ${String(maximum)}`,
+      atLimitHint: "You can exclude up to 100 logins.",
+      duplicateWarning: (entry) => `${entry} is already excluded.`,
+    },
+    excludedLoginsLimit: "Logins can contain 1 to 25 letters, numbers, or underscores.",
+    restoreExcludedLoginSuggestions: "Restore suggestions",
+    countWordsOncePerPerson: "Count each word once per person",
+    countWordsOncePerPersonDescription: "A person’s repeats do not count again within the five-minute window.",
+    ingestSettingsHint: "Applies to new messages from now on.",
     wordCommandSettingsButton: (token) => `Command ${token}`,
     wordCommandSettingsTitle: "Word command",
     wordCommandSettingsDescription: "Enable the chat command and set its access level and cooldowns.",

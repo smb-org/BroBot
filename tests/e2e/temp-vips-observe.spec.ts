@@ -7,7 +7,7 @@ import { TestD1Database } from "../unit/test-d1";
 
 const channelId = "channel-temp-vips-observe";
 const now = "2026-10-31T12:00:00.000Z";
-const settings = { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false };
+const settings = { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false, regrantMode: "add", maximumConcurrent: null };
 const widths = [390, 1280, 1920] as const;
 
 test.use({ locale: "de-DE", timezoneId: "Europe/Berlin" });

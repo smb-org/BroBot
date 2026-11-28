@@ -140,12 +140,13 @@ import {
   STATISTICS_WORD_STREAM_IDLE_MILLISECONDS,
   STATISTICS_WORD_STREAM_RETENTION_MILLISECONDS,
   STATISTICS_WINDOW_MILLISECONDS,
+  statisticsWordsExcluded,
   statisticsWindowStartMs,
   tokenizeStatisticsWordDetails,
   type StatisticsChatActivity,
   type StatisticsWordCountValue,
 } from "../../modules/statistics/domain";
-import { statisticsSettingsSchema } from "../../modules/statistics/contracts";
+import { statisticsSettingsSchema, type StatisticsSettings } from "../../modules/statistics/contracts";
 import {
   selectStatisticsWordRankingEntries,
   type StatisticsWordRankingEntry,
@@ -176,6 +177,8 @@ import {
   type TempVipModuleDisableResult,
   type TempVipOutboxEvent,
 } from "./temp-vips";
+import { flushTempVipOutboxEvents, sendTempVipExpiryAnnouncement } from "./temp-vip-outbox";
+import { tempVipsSettingsSchema } from "../../modules/temp_vips/contracts";
 import {
   alarmRetryDelay,
   ChannelJobStore,
@@ -525,6 +528,9 @@ const STATISTICS_CLIP_IMPORT_TABLE = "statistics_clip_imports";
 const STATISTICS_WORD_COUNT_TABLE = "statistics_word_counts";
 const STATISTICS_WORD_SEEN_TABLE = "statistics_word_seen";
 const STATISTICS_WORD_SCHEMA_VERSION = 2;
+const STATISTICS_WORD_CHATTER_SEEN_PAIR_LIMIT = 50_000;
+// ponytail: the ingest cache has a 60-second staleness ceiling before the next message re-reads D1.
+const STATISTICS_WORD_INGEST_SETTINGS_CACHE_TTL_MS = 60_000;
 const STATISTICS_WORD_COUNTER_ALARM_KEY = "statistics:word_counter_publish";
 const STATISTICS_WORD_COUNTER_PENDING_KEY = "statistics:word_counter_pending";
 const STATISTICS_WORD_COUNTER_LAST_PUBLISHED_KEY = "statistics:word_counter_last_published";
@@ -694,6 +700,8 @@ type BufferedStatisticsWordCount = {
   lastSeenAt: string;
   lastIncrementAt: number;
 };
+
+type StatisticsWordIngestSettings = Pick<StatisticsSettings, "excludedLogins" | "countWordsOncePerPerson">;
 
 type StatisticsWordRankingScope = "stream" | "total";
 
@@ -1017,6 +1025,24 @@ export class ChannelObject extends DurableObject<Env> {
   private songRequestSkipQueue: Promise<void> = Promise.resolve();
   private statisticsWindowAlarmQueue: Promise<void> = Promise.resolve();
   private statisticsWordCounts = new Map<string, BufferedStatisticsWordCount>();
+  // ponytail: The per-window map caps at 50,000 chatter-word pairs; pairs past the cap keep normal counting behavior.
+  private statisticsWordSeenByWindow = new Map<number, {
+    byChatter: Map<string, Set<string>>;
+    pairCount: number;
+  }>();
+  private statisticsWordSeenWindowStart: number | null = null;
+  private statisticsWordSeenPairCount = 0;
+  private statisticsWordIngestSettingsCache: {
+    settings: StatisticsWordIngestSettings;
+    cachedAt: number;
+  } | null = null;
+  private statisticsWordIngestSettingsInstalled: StatisticsWordIngestSettings | null = null;
+  private statisticsWordIngestSettingsReadFailureLogged = false;
+  private statisticsWordIngestSettingsGeneration = 0;
+  private statisticsWordIngestSettingsRead: {
+    generation: number;
+    promise: Promise<StatisticsWordIngestSettings>;
+  } | null = null;
   private statisticsWordWordsByStream = new Map<string, Set<string>>();
   private statisticsWordNewDistinctByStream = new Map<string, number>();
   private statisticsWordStreamEndedAt = new Map<string, number>();
@@ -5612,108 +5638,7 @@ export class ChannelObject extends DurableObject<Env> {
         });
         if (prepared.outcome === "ready") await this.publish([prepared.message]);
       },
-      sendChat: async (text, idempotencyKey, attributions = [], stillValid, target, options) => {
-        const suppression = { reason: null as string | null };
-        const validateOutput = async (): Promise<boolean> => {
-          if (stillValid !== undefined && !await stillValid()) {
-            suppression.reason = "stale_before_send";
-            return false;
-          }
-          const [channelState, registration] = await Promise.all([
-            readDispatchChannelState(this.env.DB, channelId, new Date().toISOString()),
-            Promise.resolve(MODULES.find((module) => module.id === moduleId)),
-          ]);
-          const activation = channelState.activations.find((entry) => entry.moduleId === moduleId);
-          suppression.reason = chatOutputSuppressionReason({
-            moduleEnabled: registration?.mandatory === true || activation?.enabled === true,
-            mandatory: registration?.mandatory === true,
-            paused: channelState.controls.pause.active,
-            muted: channelState.controls.mute.active,
-          });
-          if (suppression.reason !== null) return false;
-          if (stillValid !== undefined && !await stillValid()) {
-            suppression.reason = "stale_before_send";
-            return false;
-          }
-          return true;
-        };
-        const claimBeforePost = async (): Promise<boolean | "rate_limited"> => {
-          if (!await validateOutput()) return false;
-          return await claimModuleAlarmSend(this.ctx.storage, idempotencyKey, Date.now(),
-            /^round:[^:]+:resolve$/u.test(idempotencyKey) ? POINTS_ANNOUNCE_AMBIGUOUS_MS : undefined,
-            { automated: options?.automated !== false });
-        };
-        const afterPost = async (
-          delivery: "sent" | "rejected" | "ambiguous" | "not_attempted",
-          _reason: string | null,
-          postedWelcomeClaimId?: string,
-          postedWelcomeOperationId?: string,
-        ): Promise<void> => {
-          if (delivery !== "not_attempted") {
-            await finishModuleAlarmSend(
-              this.ctx.storage,
-              idempotencyKey,
-              delivery,
-              Date.now(),
-              postedWelcomeClaimId,
-              postedWelcomeOperationId,
-            );
-          }
-        };
-        const result = await sendChatImpl(
-          this.env,
-          channelId,
-          text,
-          options?.replyToMessageId,
-          fetch,
-          validateOutput,
-          claimBeforePost,
-          attributions,
-          afterPost,
-          target ?? await readChannelDefaultChatTarget(this.env.DB, channelId),
-          options?.sourceBroadcasterUserId,
-          (senderId, messageText) => this.recordBotChatMessage(senderId, messageText),
-          options?.pointWelcome,
-        );
-        let attemptedAt: number | undefined;
-        let hasPersistedSendClaim = false;
-        if (result.reason === "already_attempted") {
-          const claim = await readModuleAlarmSendClaim(this.ctx.storage, idempotencyKey);
-          if (claim?.status === "sent") return {
-            sent: true,
-            reason: null,
-            retryable: false,
-            delivery: "delivered",
-            detail: {},
-            ...(claim.welcomeClaimId === undefined ? {} : { postedWelcomeClaimId: claim.welcomeClaimId }),
-            ...(claim.welcomeOperationId === undefined ? {} : { postedWelcomeOperationId: claim.welcomeOperationId }),
-          };
-          hasPersistedSendClaim = claim !== null;
-          attemptedAt = claim?.at;
-        }
-        const reason = suppression.reason ?? result.reason;
-        const retryable = !result.sent && suppression.reason === null && result.reason !== "stale_before_send" &&
-          result.reason !== "already_attempted" && result.delivery !== "ambiguous";
-        const ambiguous = result.reason === "already_attempted"
-          ? hasPersistedSendClaim
-          : result.delivery === "ambiguous";
-        const delivery = result.sent
-          ? "delivered"
-          : result.reason === "rate_limited" ? "rate_limited"
-            : ambiguous ? "ambiguous"
-              : result.delivery === "not_attempted" ? "not_attempted"
-                : "failed";
-        return {
-          sent: result.sent,
-          reason,
-          retryable,
-          delivery,
-          detail: result.detail,
-          ...(result.postedWelcomeClaimId === undefined ? {} : { postedWelcomeClaimId: result.postedWelcomeClaimId }),
-          ...(result.postedWelcomeOperationId === undefined ? {} : { postedWelcomeOperationId: result.postedWelcomeOperationId }),
-          ...(attemptedAt === undefined ? {} : { attemptedAt }),
-        };
-      },
+      sendChat: (...args) => this.sendModuleChat(moduleId, channelId, sendChatImpl, ...args),
       chatActivityCount: () => this.getChatActivityCount(),
       resolveEventTimes: (now) => resolveModuleEventTimes(this.env.DB, channelId, now),
       streamState: async () => (await readChannelStreamState(this.env.DB, channelId))?.state ?? "unknown",
@@ -5732,6 +5657,227 @@ export class ChannelObject extends DurableObject<Env> {
     return context;
   }
 
+  private defaultStatisticsWordIngestSettings(): StatisticsWordIngestSettings {
+    const defaults = statisticsSettingsSchema.parse({});
+    return {
+      excludedLogins: defaults.excludedLogins,
+      countWordsOncePerPerson: defaults.countWordsOncePerPerson,
+    };
+  }
+
+  private async awaitStatisticsWordIngestSettingsRead(
+    promise: Promise<StatisticsWordIngestSettings>,
+    generation: number,
+  ): Promise<StatisticsWordIngestSettings | null> {
+    try {
+      const settings = await promise;
+      return generation === this.statisticsWordIngestSettingsGeneration ? settings : null;
+    } catch (error: unknown) {
+      if (generation !== this.statisticsWordIngestSettingsGeneration) return null;
+      if (!this.statisticsWordIngestSettingsReadFailureLogged) {
+        this.statisticsWordIngestSettingsReadFailureLogged = true;
+        console.error("Statistics word ingest settings read failed.", {
+          channelId: this.ownChannelId(),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      if (this.statisticsWordIngestSettingsInstalled !== null) return this.statisticsWordIngestSettingsInstalled;
+      throw error;
+    }
+  }
+
+  /** Reads once per DO instance until expiry; the statistics settings-save hook remains the fast refresh path. */
+  private async readStatisticsWordIngestSettings(): Promise<StatisticsWordIngestSettings> {
+    for (;;) {
+      const cached = this.statisticsWordIngestSettingsCache;
+      if (cached !== null && Date.now() - cached.cachedAt < STATISTICS_WORD_INGEST_SETTINGS_CACHE_TTL_MS) {
+        return cached.settings;
+      }
+      const generation = this.statisticsWordIngestSettingsGeneration;
+      const pendingRead = this.statisticsWordIngestSettingsRead;
+      if (pendingRead?.generation === generation) {
+        const settings = await this.awaitStatisticsWordIngestSettingsRead(pendingRead.promise, generation);
+        if (settings !== null) return settings;
+        continue;
+      }
+      const channelId = this.ownChannelId();
+      if (channelId === null) return this.defaultStatisticsWordIngestSettings();
+      const promise = (async (): Promise<StatisticsWordIngestSettings> => {
+        const row = await this.env.DB.prepare(
+          "SELECT settings FROM channel_modules WHERE channel_id = ? AND module_id = 'statistics'",
+        ).bind(channelId).first<{ settings: string }>();
+        let settings = this.defaultStatisticsWordIngestSettings();
+        if (row !== null) {
+          try {
+            const parsed = statisticsSettingsSchema.safeParse(JSON.parse(row.settings) as unknown);
+            if (parsed.success) settings = parsed.data;
+          } catch {
+            // Invalid legacy settings keep the schema defaults until an operator repairs them.
+          }
+        }
+        const ingestSettings = {
+          excludedLogins: settings.excludedLogins,
+          countWordsOncePerPerson: settings.countWordsOncePerPerson,
+        };
+        if (generation === this.statisticsWordIngestSettingsGeneration) {
+          const previouslyInstalled = this.statisticsWordIngestSettingsInstalled;
+          if (previouslyInstalled !== null &&
+              previouslyInstalled.countWordsOncePerPerson !== ingestSettings.countWordsOncePerPerson) {
+            this.clearStatisticsWordSeen();
+          }
+          this.statisticsWordIngestSettingsInstalled = ingestSettings;
+          this.statisticsWordIngestSettingsCache = { settings: ingestSettings, cachedAt: Date.now() };
+          this.statisticsWordIngestSettingsReadFailureLogged = false;
+        }
+        return ingestSettings;
+      })();
+      const read = { generation, promise };
+      this.statisticsWordIngestSettingsRead = read;
+      try {
+        const settings = await this.awaitStatisticsWordIngestSettingsRead(promise, generation);
+        if (settings !== null) return settings;
+      } finally {
+        if (this.statisticsWordIngestSettingsRead === read) this.statisticsWordIngestSettingsRead = null;
+      }
+    }
+  }
+
+  private clearStatisticsWordSeen(): void {
+    this.statisticsWordSeenByWindow.clear();
+    this.statisticsWordSeenWindowStart = null;
+    this.statisticsWordSeenPairCount = 0;
+  }
+
+  private rotateStatisticsWordSeenWindow(windowStart: number): boolean {
+    if (!Number.isSafeInteger(windowStart)) return false;
+    const activeWindowStart = this.statisticsWordSeenWindowStart;
+    // Older messages still count in their statistics bucket, but no longer have retained dedup state.
+    if (activeWindowStart !== null && windowStart < activeWindowStart - STATISTICS_WINDOW_MILLISECONDS) return false;
+    if (activeWindowStart === null || windowStart > activeWindowStart) {
+      this.statisticsWordSeenWindowStart = windowStart;
+      const earliestRetainedWindow = windowStart - STATISTICS_WINDOW_MILLISECONDS;
+      for (const [seenWindowStart, seenWindow] of this.statisticsWordSeenByWindow) {
+        if (seenWindowStart < earliestRetainedWindow) {
+          this.statisticsWordSeenByWindow.delete(seenWindowStart);
+          this.statisticsWordSeenPairCount -= seenWindow.pairCount;
+        }
+      }
+    }
+    if (!this.statisticsWordSeenByWindow.has(windowStart)) {
+      this.statisticsWordSeenByWindow.set(windowStart, { byChatter: new Map(), pairCount: 0 });
+    }
+    return true;
+  }
+
+  private async sendModuleChat(
+    moduleId: string,
+    channelId: string,
+    sendChatImpl: typeof sendChatMessage,
+    ...args: Parameters<ModuleAlarmContext["sendChat"]>
+  ): Promise<Awaited<ReturnType<ModuleAlarmContext["sendChat"]>>> {
+    const [text, idempotencyKey, attributions = [], stillValid, target, options] = args;
+    const suppression = { reason: null as string | null };
+    const validateOutput = async (): Promise<boolean> => {
+      if (stillValid !== undefined && !await stillValid()) {
+        suppression.reason = "stale_before_send";
+        return false;
+      }
+      const [channelState, registration] = await Promise.all([
+        readDispatchChannelState(this.env.DB, channelId, new Date().toISOString()),
+        Promise.resolve(MODULES.find((module) => module.id === moduleId)),
+      ]);
+      const activation = channelState.activations.find((entry) => entry.moduleId === moduleId);
+      suppression.reason = chatOutputSuppressionReason({
+        moduleEnabled: registration?.mandatory === true || activation?.enabled === true,
+        mandatory: registration?.mandatory === true,
+        paused: channelState.controls.pause.active,
+        muted: channelState.controls.mute.active,
+      });
+      if (suppression.reason !== null) return false;
+      if (stillValid !== undefined && !await stillValid()) {
+        suppression.reason = "stale_before_send";
+        return false;
+      }
+      return true;
+    };
+    const claimBeforePost = async (): Promise<boolean | "rate_limited"> => {
+      if (!await validateOutput()) return false;
+      return await claimModuleAlarmSend(this.ctx.storage, idempotencyKey, Date.now(),
+        /^round:[^:]+:resolve$/u.test(idempotencyKey) ? POINTS_ANNOUNCE_AMBIGUOUS_MS : undefined,
+        { automated: options?.automated !== false });
+    };
+    const afterPost = async (
+      delivery: "sent" | "rejected" | "ambiguous" | "not_attempted",
+      _reason: string | null,
+      postedWelcomeClaimId?: string,
+      postedWelcomeOperationId?: string,
+    ): Promise<void> => {
+      if (delivery !== "not_attempted") {
+        await finishModuleAlarmSend(
+          this.ctx.storage,
+          idempotencyKey,
+          delivery,
+          Date.now(),
+          postedWelcomeClaimId,
+          postedWelcomeOperationId,
+        );
+      }
+    };
+    const result = await sendChatImpl(
+      this.env,
+      channelId,
+      text,
+      options?.replyToMessageId,
+      fetch,
+      validateOutput,
+      claimBeforePost,
+      attributions,
+      afterPost,
+      target ?? await readChannelDefaultChatTarget(this.env.DB, channelId),
+      options?.sourceBroadcasterUserId,
+      (senderId, messageText) => this.recordBotChatMessage(senderId, messageText),
+      options?.pointWelcome,
+    );
+    let attemptedAt: number | undefined;
+    let hasPersistedSendClaim = false;
+    if (result.reason === "already_attempted") {
+      const claim = await readModuleAlarmSendClaim(this.ctx.storage, idempotencyKey);
+      if (claim?.status === "sent") return {
+        sent: true,
+        reason: null,
+        retryable: false,
+        delivery: "delivered",
+        detail: {},
+        ...(claim.welcomeClaimId === undefined ? {} : { postedWelcomeClaimId: claim.welcomeClaimId }),
+        ...(claim.welcomeOperationId === undefined ? {} : { postedWelcomeOperationId: claim.welcomeOperationId }),
+      };
+      hasPersistedSendClaim = claim !== null;
+      attemptedAt = claim?.at;
+    }
+    const reason = suppression.reason ?? result.reason;
+    const retryable = !result.sent && suppression.reason === null && result.reason !== "stale_before_send" &&
+      result.reason !== "already_attempted" && result.delivery !== "ambiguous";
+    const ambiguous = result.reason === "already_attempted"
+      ? hasPersistedSendClaim
+      : result.delivery === "ambiguous";
+    const delivery = result.sent
+      ? "delivered"
+      : result.reason === "rate_limited" ? "rate_limited"
+        : ambiguous ? "ambiguous"
+          : result.delivery === "not_attempted" ? "not_attempted"
+            : "failed";
+    return {
+      sent: result.sent,
+      reason,
+      retryable,
+      delivery,
+      detail: result.detail,
+      ...(result.postedWelcomeClaimId === undefined ? {} : { postedWelcomeClaimId: result.postedWelcomeClaimId }),
+      ...(result.postedWelcomeOperationId === undefined ? {} : { postedWelcomeOperationId: result.postedWelcomeOperationId }),
+      ...(attemptedAt === undefined ? {} : { attemptedAt }),
+    };
+  }
+
   /** Counts accepted chat in either stream state; timer baselines separate each interval state. */
   public async recordChatActivity(
     chatterUserId: string | null = null,
@@ -5741,6 +5887,9 @@ export class ChannelObject extends DurableObject<Env> {
     await this.ensurePointRoundRecovery();
     await this.ensureTimerSchedulesInitialized();
     this.reconcileLegacyActiveChatterStream();
+    const statisticsWordSettings = statistics === undefined
+      ? null
+      : await this.readStatisticsWordIngestSettings();
     const statisticsReceivedAt = statistics === undefined ? Number.NaN : Date.parse(statistics.receivedAt);
     const now = Number.isFinite(statisticsReceivedAt) ? statisticsReceivedAt : Date.now();
     const nowIso = new Date(now).toISOString();
@@ -5771,8 +5920,14 @@ export class ChannelObject extends DurableObject<Env> {
       );
       countedWords = this.recordStatisticsWordCountsSync(
         statistics.streamId,
-        statistics.textFragments ?? [],
+        statisticsWordsExcluded({
+          chatter_user_login: statistics.chatterUserLogin,
+          message: { text: statistics.messageText ?? "" },
+        }, statisticsWordSettings?.excludedLogins ?? []) ? [] : statistics.textFragments ?? [],
         statistics.receivedAt,
+        statisticsWindowStart,
+        statistics.chatterUserId === undefined ? chatterUserId : statistics.chatterUserId,
+        statisticsWordSettings?.countWordsOncePerPerson ?? false,
       );
     };
     if (userIdForTracking === null) {
@@ -5896,7 +6051,11 @@ export class ChannelObject extends DurableObject<Env> {
     streamId: string | null,
     textFragments: readonly string[],
     receivedAt: string,
+    windowStart = statisticsWindowStartMs(Date.parse(receivedAt)),
+    chatterUserId: string | null = null,
+    countWordsOncePerPerson = false,
   ): string[] {
+    const canUseSeenState = this.rotateStatisticsWordSeenWindow(windowStart);
     if (streamId === null || streamId.length === 0) return [];
 
     const now = Date.now();
@@ -5947,7 +6106,19 @@ export class ChannelObject extends DurableObject<Env> {
 
     if (textFragments.length === 0) return [];
     const details = tokenizeStatisticsWordDetails(textFragments);
-    const counts = new Map([...details].map(([word, token]) => [word, token.count]));
+    // ponytail: retain at most 50,000 chatter-word pairs across the active and previous windows.
+    // Continue counting normally when the cap is reached.
+    const trackedChatterId = countWordsOncePerPerson && canUseSeenState &&
+      typeof chatterUserId === "string" && chatterUserId.length > 0
+      ? chatterUserId
+      : null;
+    const seenWindow = trackedChatterId === null ? undefined : this.statisticsWordSeenByWindow.get(windowStart);
+    const seenWords = trackedChatterId === null || seenWindow === undefined
+      ? undefined
+      : seenWindow.byChatter.get(trackedChatterId);
+    const counts = new Map([...details]
+      .filter(([word]) => seenWords?.has(word) !== true)
+      .map(([word, token]) => [word, token.count]));
     if (counts.size === 0) return [];
     const bufferedWords = this.statisticsWordWordsByStream.get(streamId) ?? new Set<string>();
     // Only this message's (at most 20) words are looked up; the stream-wide buffer is never copied.
@@ -5992,6 +6163,19 @@ export class ChannelObject extends DurableObject<Env> {
         });
       }
       bufferedWords.add(word);
+      if (trackedChatterId !== null && seenWindow !== undefined &&
+          this.statisticsWordSeenPairCount < STATISTICS_WORD_CHATTER_SEEN_PAIR_LIMIT) {
+        let chatterWords = seenWindow.byChatter.get(trackedChatterId);
+        if (chatterWords === undefined) {
+          chatterWords = new Set<string>();
+          seenWindow.byChatter.set(trackedChatterId, chatterWords);
+        }
+        if (!chatterWords.has(word)) {
+          chatterWords.add(word);
+          this.statisticsWordSeenPairCount += 1;
+          seenWindow.pairCount += 1;
+        }
+      }
     }
     if (accepted.size > 0) this.statisticsWordLastBufferedIncrementAt.set(streamId, now);
     if (bufferedWords.size > 0) this.statisticsWordWordsByStream.set(streamId, bufferedWords);
@@ -6364,8 +6548,12 @@ export class ChannelObject extends DurableObject<Env> {
     return { serverNow, entries: value.entries, ...(scope === "stream" ? { streamIsLive: value.streamIsLive ?? false } : {}) };
   }
 
-  /** Invalidates ignored-word data and queues the shared trailing refresh when rankings are active. */
+  /** Refreshes cached ingest settings and ignored-word data after the statistics settings save. */
   public async refreshStatisticsWordRankingAfterSettingsChange(): Promise<void> {
+    this.statisticsWordIngestSettingsCache = null;
+    this.statisticsWordIngestSettingsGeneration += 1;
+    this.statisticsWordIngestSettingsRead = null;
+    await this.readStatisticsWordIngestSettings();
     const scopes = await this.readStatisticsWordRankingScopes();
     if (scopes.size === 0) return;
     this.invalidateStatisticsWordRankingData();
@@ -6783,6 +6971,7 @@ export class ChannelObject extends DurableObject<Env> {
     streamId: string | null,
   ): Promise<void> {
     if (!Number.isSafeInteger(boundary) || boundary % STATISTICS_WINDOW_MILLISECONDS !== 0) return Promise.resolve();
+    this.rotateStatisticsWordSeenWindow(boundary);
     this.ensureStatisticsSchema();
     this.ctx.storage.transactionSync(() => {
       const completedWindowStart = boundary - STATISTICS_WINDOW_MILLISECONDS;
@@ -8240,20 +8429,60 @@ export class ChannelObject extends DurableObject<Env> {
     const logged: TempVipOutboxEvent[] = store.pendingOutbox();
     if (logged.length === 0) return;
     try {
-      await this.env.DB.batch(logged.map((event) => this.env.DB.prepare(
-        `INSERT OR IGNORE INTO event_log
-          (event_id, channel_id, created_at, module_id, trigger_id, code, detail_json, actor_user_id)
-         VALUES (?, ?, ?, 'temp_vips', ?, ?, ?, ?)`,
-      ).bind(
-        event.eventId,
-        this.ownChannelId(),
-        event.createdAt,
-        event.operationId,
-        event.code as EventCode,
-        JSON.stringify(event.detail),
-        event.actorUserId,
-      )));
-      await store.acknowledgeOutbox(logged.map((event) => event.eventId));
+      const channelId = this.ownChannelId();
+      if (channelId === null) throw new Error("Temporary VIP outbox requires a named channel Durable Object.");
+      const announceExpiryEnabled = async (): Promise<boolean> => {
+        const row = await this.env.DB.prepare(
+          "SELECT settings FROM channel_modules WHERE channel_id = ? AND module_id = 'temp_vips'",
+        ).bind(channelId).first<{ settings: string }>();
+        if (row === null) return false;
+        let value: unknown;
+        try {
+          value = JSON.parse(row.settings) as unknown;
+        } catch {
+          return false;
+        }
+        const parsed = tempVipsSettingsSchema.safeParse(value);
+        return parsed.success && parsed.data.announceExpiry;
+      };
+      await flushTempVipOutboxEvents(logged, {
+        writeEventLog: async (events) => {
+          await this.env.DB.batch(events.map((event) => this.env.DB.prepare(
+            `INSERT OR IGNORE INTO event_log
+              (event_id, channel_id, created_at, module_id, trigger_id, code, detail_json, actor_user_id)
+             VALUES (?, ?, ?, 'temp_vips', ?, ?, ?, ?)`,
+          ).bind(
+            event.eventId,
+            channelId,
+            event.createdAt,
+            event.operationId,
+            event.code as EventCode,
+            JSON.stringify(event.detail),
+            event.actorUserId,
+          )));
+        },
+        acknowledge: (eventIds) => store.acknowledgeOutbox(eventIds),
+        announceExpiry: (event) => sendTempVipExpiryAnnouncement(event, {
+          now: () => Date.now(),
+          isEnabled: announceExpiryEnabled,
+          language: async () => {
+            const channel = await this.env.DB.prepare("SELECT language FROM channels WHERE channel_id = ?")
+              .bind(channelId).first<{ language: string }>();
+            return channel?.language === "en" ? "en" : "de";
+          },
+          send: (text, idempotencyKey, stillValid) => this.sendModuleChat(
+            "temp_vips",
+            channelId,
+            sendChatMessage,
+            text,
+            idempotencyKey,
+            [],
+            stillValid,
+            undefined,
+            { automated: true },
+          ),
+        }),
+      });
     } catch (error: unknown) {
       console.error("Temporary VIP event-log outbox remains pending.", this.ownChannelId(), error);
     }

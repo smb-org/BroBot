@@ -1720,6 +1720,7 @@ export interface ModuleTempVipResult {
   status: string;
   reason?: string;
   allowedDurationMs?: number;
+  limit?: number;
   retryAt?: string;
   expiresAt?: string;
   row?: ModuleTempVipRow;
@@ -1732,6 +1733,8 @@ export interface ModuleTempVipGrantRequest {
   durationMs: number;
   maximumRemainingMs: number;
   source: TempVipSource;
+  regrantMode?: "add" | "replace";
+  maximumConcurrent?: number | null;
 }
 
 export interface ModuleTempVipExtendRequest {
@@ -1741,6 +1744,7 @@ export interface ModuleTempVipExtendRequest {
   durationMs: number;
   maximumRemainingMs: number;
   source?: TempVipSource;
+  regrantMode?: "add" | "replace";
 }
 
 export interface ModuleTempVipImportRequest extends ModuleTempVipGrantRequest {
@@ -1778,6 +1782,7 @@ export interface ModuleTempVipIntentRequest {
   durationMs?: number;
   maximumRemainingMs?: number;
   intentAt?: string;
+  regrantMode?: "add" | "replace";
 }
 
 export interface ModuleTempVipObservedAddRequest {

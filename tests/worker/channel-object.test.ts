@@ -798,6 +798,17 @@ const objectFor = (
   (object as unknown as { statisticsWordStreamEndedAt: Map<string, number> }).statisticsWordStreamEndedAt = new Map();
   (object as unknown as { statisticsWordRankingScopesCache: null }).statisticsWordRankingScopesCache = null;
   (object as unknown as { statisticsWordRankingScopesGeneration: number }).statisticsWordRankingScopesGeneration = 0;
+  (object as unknown as { statisticsWordSeenByWindow: Map<number, { byChatter: Map<string, Set<string>>; pairCount: number }> })
+    .statisticsWordSeenByWindow = new Map();
+  (object as unknown as { statisticsWordSeenWindowStart: number | null }).statisticsWordSeenWindowStart = null;
+  (object as unknown as { statisticsWordSeenPairCount: number }).statisticsWordSeenPairCount = 0;
+  (object as unknown as { statisticsWordIngestSettingsCache: null }).statisticsWordIngestSettingsCache = null;
+  (object as unknown as { statisticsWordIngestSettingsGeneration: number }).statisticsWordIngestSettingsGeneration = 0;
+  (object as unknown as { statisticsWordIngestSettingsRead: null }).statisticsWordIngestSettingsRead = null;
+  (object as unknown as { statisticsWordIngestSettingsInstalled: null }).statisticsWordIngestSettingsInstalled = null;
+  (object as unknown as {
+    statisticsWordIngestSettingsReadFailureLogged: boolean;
+  }).statisticsWordIngestSettingsReadFailureLogged = false;
   return object;
 };
 

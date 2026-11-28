@@ -40,3 +40,9 @@ export const tempVipsChannelPointsActionTexts = {
     },
   },
 } satisfies Readonly<Record<ModuleLanguage, object>>;
+
+/** Shared by the chat reply and the channel-points refund so both show the same text. */
+export const tempVipLimitReachedText = (language: ModuleLanguage, maximum: number): string =>
+  language === "de"
+    ? `Gerade sind schon ${String(maximum)} temporäre VIPs vergeben. Versuch es später noch einmal.`
+    : `There are already ${String(maximum)} temporary VIPs. Please try again later.`;
