@@ -86,7 +86,7 @@ export const tempVipsSettingsEditorCatalog = (language: DashboardLanguage): Sett
       maximumConcurrent: {
         label: de ? "Gleichzeitige temporäre VIPs" : "Concurrent temporary VIPs",
         hint: de ? "Begrenzt neue Vergaben. Ausschalten, um kein Limit festzulegen." : "Limits new grants. Turn off to leave the limit unset.",
-        unit: de ? "VIPs" : "VIPs",
+        unit: "VIPs",
       },
       announceExpiry: {
         label: de ? "Ablauf im Chat melden" : "Announce expiry in chat",
