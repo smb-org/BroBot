@@ -1,9 +1,12 @@
 import type { ModuleLanguage } from "../../contract";
 import { isOverlayHexColor, parseModuleOverlayConfig } from "../../contract";
 
+type SlotOverlayRarity = "normal" | "rare" | "epic" | "legendary";
+
 export interface SlotOverlaySymbol {
   source: "emoji" | "twitch" | "seven_tv";
   code: string;
+  rarity?: SlotOverlayRarity;
   twitchId?: string;
   sevenTvId?: string;
   missing?: boolean;
@@ -55,6 +58,7 @@ const isOverlaySymbol = (value: unknown): value is SlotOverlaySymbol => {
   if (value.twitchId !== undefined && (typeof value.twitchId !== "string" || value.twitchId.length > 64)) return false;
   if (value.sevenTvId !== undefined && (typeof value.sevenTvId !== "string" || value.sevenTvId.length > 64)) return false;
   if (value.missing !== undefined && typeof value.missing !== "boolean") return false;
+  if (value.rarity !== undefined && !(value.rarity === "normal" || value.rarity === "rare" || value.rarity === "epic" || value.rarity === "legendary")) return false;
   return true;
 };
 

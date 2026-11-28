@@ -1,27 +1,36 @@
 import { z } from "zod";
 
 import type { PointsMovement } from "../../contract";
-import type { EmoteSlotSettings } from "../contracts";
+import { EMOTE_SLOT_RARITY_WEIGHTS, type EmoteSlotRarity, type EmoteSlotSettings } from "../contracts";
+
+const settlementRaritySchema = z.string().refine(
+  (value): value is EmoteSlotRarity => Object.hasOwn(EMOTE_SLOT_RARITY_WEIGHTS, value),
+  { message: "invalid_symbol_rarity" },
+);
 
 const settlementParametersSchema = z.object({
   stake: z.number().int().positive(),
-  symbols: z.tuple([z.number().int().min(0).max(5), z.number().int().min(0).max(5), z.number().int().min(0).max(5)]),
+  symbols: z.tuple([z.number().int().min(0).max(11), z.number().int().min(0).max(11), z.number().int().min(0).max(11)]),
   table: z.object({
     symbols: z.array(z.object({
       id: z.string().min(1),
-      weight: z.number().int().min(1).max(99),
+      rarity: settlementRaritySchema,
       triple: z.number().int().min(2).max(500),
-      isJackpot: z.boolean(),
-    })).length(6),
+    })).min(3).max(12),
   }),
   jackpotShareBp: z.number().int().min(0).max(2_000),
   pairPayoutBp: z.number().int().min(10_000).max(30_000),
   maxStake: z.number().int().positive().max(100_000),
   seed: z.number().int().min(0).max(1_000_000),
 }).superRefine((params, context) => {
-  if (params.table.symbols.filter(({ isJackpot }) => isJackpot).length !== 1) {
-    context.addIssue({ code: "custom", path: ["table", "symbols"], message: "exactly_one_jackpot_required" });
+  if (params.table.symbols.filter(({ rarity }) => rarity === "legendary").length !== 1) {
+    context.addIssue({ code: "custom", path: ["table", "symbols"], message: "exactly_one_legendary_required" });
   }
+  params.symbols.forEach((index, reel) => {
+    if (index >= params.table.symbols.length) {
+      context.addIssue({ code: "custom", path: ["symbols", reel], message: "symbol_index_out_of_range" });
+    }
+  });
 });
 
 export interface SlotSettlementInput {
@@ -86,7 +95,7 @@ export const settleSlot = (input: SlotSettlementInput): SlotSettlementOutput => 
   const selected = [first, second, third] as const;
   const allEqual = first === second && second === third;
   const hasPair = first === second || first === third || second === third;
-  const jackpotSymbolIndex = params.table.symbols.findIndex(({ isJackpot }) => isJackpot);
+  const jackpotSymbolIndex = params.table.symbols.findIndex(({ rarity }) => rarity === "legendary");
   let payout = 0n;
   let jackpotWin = 0n;
   let jackpotOutcome = false;
@@ -139,7 +148,7 @@ export const settleSlot = (input: SlotSettlementInput): SlotSettlementOutput => 
 };
 
 export const slotSettlementTable = (settings: Pick<EmoteSlotSettings, "symbols">): {
-  symbols: { id: string; weight: number; triple: number; isJackpot: boolean }[];
+  symbols: { id: string; rarity: EmoteSlotRarity; triple: number }[];
 } => ({
-  symbols: settings.symbols.map(({ id, weight, triple, isJackpot }) => ({ id, weight, triple, isJackpot })),
+  symbols: settings.symbols.map(({ id, rarity, triple }) => ({ id, rarity, triple })),
 });

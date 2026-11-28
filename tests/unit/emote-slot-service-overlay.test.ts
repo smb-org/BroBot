@@ -75,9 +75,9 @@ describe("slot spin overlay messages", () => {
         outcome: "win",
         spunAt: "2030-01-01T00:00:00.000Z",
         symbols: [
-          { source: "emoji", code: "🍒" },
-          { source: "emoji", code: "🍒" },
-          { source: "emoji", code: "🍒" },
+          { source: "emoji", code: "🍒", rarity: "normal" },
+          { source: "emoji", code: "🍒", rarity: "normal" },
+          { source: "emoji", code: "🍒", rarity: "normal" },
         ],
         net: 300,
         jackpot: 1_256,
@@ -86,8 +86,25 @@ describe("slot spin overlay messages", () => {
     });
   });
 
+  it("publishes the rarity of each booked reel in the overlay state", async () => {
+    const spin = { ...settlement, symbols: [0, 2, 3] as [number, number, number], net: -50, triple: false };
+    const result = await processEmoteSlotMessage(eventFor(), contextFor(false, "en", spin as SlotSettlementResult));
+    const overlay = result.actions.find((action) => action.kind === "overlay");
+
+    expect(overlay).toMatchObject({
+      kind: "overlay",
+      payload: {
+        symbols: [
+          { source: "emoji", code: "🍒", rarity: "normal" },
+          { source: "emoji", code: "🔔", rarity: "rare" },
+          { source: "emoji", code: "⭐", rarity: "epic" },
+        ],
+      },
+    });
+  });
+
   it.each(["de", "en"] as const)("uses channel language %s and the same outcome as chat (protects=every outcome carries the channel locale and the exact result kind used for the chat template; fails_when=language is hardcoded or pair, loss, or jackpot semantics diverge between chat and overlay; no_claim=translated browser typography)", async (language) => {
-    const jackpotIndex = DEFAULT_EMOTE_SLOT_SETTINGS.symbols.findIndex((symbol) => symbol.isJackpot);
+    const jackpotIndex = DEFAULT_EMOTE_SLOT_SETTINGS.symbols.findIndex((symbol) => symbol.rarity === "legendary");
     const outcomes = [
       { outcome: "win", result: { ...settlement } },
       { outcome: "loss", result: { ...settlement, symbols: [0, 1, 2] as [number, number, number], net: -50, triple: false } },

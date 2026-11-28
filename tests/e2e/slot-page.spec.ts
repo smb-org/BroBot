@@ -80,6 +80,11 @@ const expectNumericRule = async (
   await expect(error).not.toContainText(generic);
 };
 
+const chooseRarity = async (page: Page, label: string, rarity: string): Promise<void> => {
+  await page.getByLabel(label).click();
+  await page.getByRole("option", { name: rarity, exact: true }).click();
+};
+
 const box = async (locator: ReturnType<Page["locator"]>): Promise<{ x: number; y: number; width: number; height: number }> => {
   const value = await locator.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -117,7 +122,7 @@ test("slot header uses the shared save cluster width at tablet widths without ov
   }
 });
 
-test("slot quote states stay fixed, lock unsafe saves, and persist explicit edits (protects=the live rate, locked save state, grouped picker, fixed layout, and reload persistence; fails_when=weight edits do not recalculate, a rate at or above 100% can save, status changes move the page, or reload loses the saved value; no_claim=chat settlement and real Helix delivery are covered by worker tests)", async ({ page }, testInfo: TestInfo) => {
+test("slot quote states stay fixed, lock unsafe saves, and persist explicit edits (protects=the live rate, locked save state, grouped picker, fixed layout, and reload persistence; fails_when=rarity edits do not recalculate, a rate at or above 100% can save, status changes move the page, or reload loses the saved value; no_claim=chat settlement and real Helix delivery are covered by worker tests)", async ({ page }, testInfo: TestInfo) => {
   const fixture = await installSlotPage(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
@@ -147,8 +152,8 @@ test("slot quote states stay fixed, lock unsafe saves, and persist explicit edit
     expect(rowBox.height).toBeGreaterThanOrEqual(52);
     expect(rowBox.height).toBeLessThanOrEqual(60);
   }
-  await expect(pageRoot.getByRole("radiogroup", { name: SLOT_COPY.jackpotSymbol })).toBeVisible();
-  await expect(pageRoot.locator('input[type="radio"]')).toHaveCount(6);
+  await expect(pageRoot.locator(".slot-reel-table").getByRole("combobox")).toHaveCount(6);
+  await expect(pageRoot.locator(".slot-reel-table tbody tr")).toHaveCount(6);
   await expect(pageRoot.getByRole("button", { name: SLOT_COPY.insertVariable, exact: true })).toHaveCount(4);
   await expect(pageRoot.locator(".slot-rate-value")).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath("slot-1440x900-default.png"), fullPage: false, animations: "disabled" });
@@ -161,9 +166,9 @@ test("slot quote states stay fixed, lock unsafe saves, and persist explicit edit
   await expect(picker.getByText(SLOT_COPY.reconnect, { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
 
-  const jackpotName = DEFAULT_SETTINGS.symbols.find(({ isJackpot }) => isJackpot)?.name ?? "";
-  const jackpotWeight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", jackpotName));
-  await jackpotWeight.fill("99");
+  const cherryName = DEFAULT_SETTINGS.symbols[0]?.name ?? "";
+  const cherryTriple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", cherryName));
+  await cherryTriple.fill("500");
   await expect(rate).toContainText(SLOT_COPY.quoteLocked);
   await expect(save).toBeDisabled();
   const lockedRateBox = await box(rate);
@@ -190,7 +195,7 @@ test("slot quote states stay fixed, lock unsafe saves, and persist explicit edit
   expect(metaBox.y + metaBox.height).toBeLessThanOrEqual(titleRowBox.y + titleRowBox.height + 0.5);
   const wideRate = await box(rate);
   await page.screenshot({ path: testInfo.outputPath("slot-1920x1080-error.png"), fullPage: false, animations: "disabled" });
-  await jackpotWeight.fill("1");
+  await cherryTriple.fill("3");
   await expect(rate).toContainText(DEFAULT_RATE);
   expect(await box(rate)).toEqual(wideRate);
   await page.screenshot({ path: testInfo.outputPath("slot-1920x1080-default.png"), fullPage: false, animations: "disabled" });
@@ -203,18 +208,18 @@ test("slot quote states stay fixed, lock unsafe saves, and persist explicit edit
   await pageRoot.getByLabel(SLOT_COPY.seed, { exact: true }).fill("500");
   await pageRoot.getByLabel(SLOT_COPY.share, { exact: true }).fill("7");
   const changedSettings = structuredClone(DEFAULT_SETTINGS);
-  const jackpotSymbol = changedSettings.symbols.find(({ isJackpot }) => isJackpot);
-  if (jackpotSymbol !== undefined) jackpotSymbol.weight = 2;
+  const editedSymbol = changedSettings.symbols[0];
+  if (editedSymbol !== undefined) editedSymbol.rarity = "rare";
   const changedRate = formatSlotPayoutRate(calculateSlotPayoutRate(changedSettings), "de");
-  await jackpotWeight.fill("2");
+  await chooseRarity(page, SLOT_COPY.rarityAria.replace("{name}", cherryName), SLOT_COPY.rarities.rare);
   await expect(rate).toContainText(changedRate);
   await expect(save).toBeEnabled();
   await save.click();
   await expect.poll(() => fixture.settingsSaves).toHaveLength(1);
-  expect(fixture.storedSettings().symbols[5]?.weight).toBe(2);
+  expect(fixture.storedSettings().symbols[0]?.rarity).toBe("rare");
 
   await page.reload();
-  await expect(pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", jackpotName))).toHaveValue("2");
+  await expect(pageRoot.getByLabel(SLOT_COPY.rarityAria.replace("{name}", cherryName))).toContainText(SLOT_COPY.rarities.rare);
   await expect(pageRoot.locator(".slot-rate-line")).toContainText(changedRate);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -239,6 +244,20 @@ test("a cleared enabled outcome text is marked at its own field, keeps the quote
   await win.fill("{slot.symbols}  {slot.net}");
   await expect(win).not.toHaveAttribute("aria-invalid", "true");
   await expect(pageRoot.getByText(SLOT_COPY.messageMissing, { exact: true })).toHaveCount(0);
+});
+
+test("a slot table with two legendary symbols shows its validation message and blocks saving", async ({ page }) => {
+  const fixture = await installSlotPage(page);
+  await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
+
+  const pageRoot = page.locator(".module-detail--settings-page");
+  const save = pageRoot.getByRole("button", { name: EDITOR_COPY.saveLabel });
+  const firstName = DEFAULT_SETTINGS.symbols[0]?.name ?? "";
+  await chooseRarity(page, SLOT_COPY.rarityAria.replace("{name}", firstName), SLOT_COPY.rarities.legendary);
+
+  await expect(pageRoot.getByText(SLOT_COPY.legendaryRequired, { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  expect(fixture.settingsSaves).toHaveLength(0);
 });
 
 test("shows complete full-width slot previews below their textareas at desktop sizes", async ({ page }) => {
@@ -379,9 +398,6 @@ test("invalid numeric drafts stay visible and lock the quote without rendering a
   await expect(save).toBeDisabled();
 
   const cherry = DEFAULT_SETTINGS.symbols[0]?.name ?? "";
-  const weight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", cherry));
-  await weight.fill("1.5");
-  await expect(weight.locator("xpath=../../..").locator(".unit-input__error")).toContainText(SLOT_COPY.weightError);
   const triple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", cherry));
   await triple.fill("1");
   await expect(triple.locator("xpath=../../..").locator(".unit-input__error")).toContainText(SLOT_COPY.tripleError);
@@ -457,7 +473,7 @@ test("invalid payout line uses a dash for its value and explains the state once 
   await expect(rate.locator(".slot-rate-value")).not.toContainText(SLOT_COPY.quoteInvalid);
 });
 
-test("German Slot numeric fields show their matching rules (protects=stake, seed, share, cooldown, reel weight, and payout errors name their allowed range or precision in German; fails_when=an invalid numeric field shows the generic settings message or English text; no_claim=server validation and other editor fields)", async ({ page }) => {
+test("German Slot numeric fields show their matching rules (protects=stake, seed, share, cooldown, and payout errors name their allowed range or precision in German; fails_when=an invalid numeric field shows the generic settings message or English text; no_claim=server validation and other editor fields)", async ({ page }) => {
   await installSlotPage(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
@@ -468,9 +484,6 @@ test("German Slot numeric fields show their matching rules (protects=stake, seed
   await expectNumericRule(pageRoot, SLOT_COPY.seed, "1000001", SLOT_COPY.seedError, EDITOR_COPY.invalidMessage);
   await expectNumericRule(pageRoot, SLOT_COPY.share, "7.001", SLOT_COPY.shareError, EDITOR_COPY.invalidMessage);
   await expectNumericRule(pageRoot, SLOT_COPY.cooldown, "3601", SLOT_COPY.cooldownError, EDITOR_COPY.invalidMessage);
-  const weight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
-  await weight.fill("1.5");
-  await expect(weight.locator("xpath=../../..").locator(".unit-input__error")).toContainText(SLOT_COPY.weightError);
   const triple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
   await triple.fill("1");
   await expect(triple.locator("xpath=../../..").locator(".unit-input__error")).toContainText(SLOT_COPY.tripleError);
@@ -479,7 +492,7 @@ test("German Slot numeric fields show their matching rules (protects=stake, seed
 test.describe("English Slot numeric field rules", () => {
   test.use({ locale: "en-US" });
 
-  test("shows the matching English rule below each invalid number field (protects=English Slot number errors identify the exact allowed range or precision for stake, seed, share, cooldown, weight, and payout fields; fails_when=any invalid numeric field shows the generic settings message or a German rule; no_claim=server validation and non-numeric editor fields)", async ({ page }) => {
+  test("shows the matching English rule below each invalid number field (protects=English Slot number errors identify the exact allowed range or precision for stake, seed, share, cooldown, and payout fields; fails_when=any invalid numeric field shows the generic settings message or a German rule; no_claim=server validation and non-numeric editor fields)", async ({ page }) => {
     await installSlotPage(page, "en");
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
@@ -494,9 +507,6 @@ test.describe("English Slot numeric field rules", () => {
     await expectNumericRule(pageRoot, copy.share, "7.001", copy.shareError, invalidMessage);
     await expectNumericRule(pageRoot, copy.cooldown, "3601", copy.cooldownError, invalidMessage);
 
-    const weight = pageRoot.getByLabel(copy.weightAria.replace("{name}", "Cherry"));
-    await weight.fill("1.5");
-    await expect(weight.locator("xpath=../../..").locator(".unit-input__error")).toContainText(copy.weightError);
     const triple = pageRoot.getByLabel(copy.tripleAria.replace("{name}", "Cherry"));
     await triple.fill("1");
     await expect(triple.locator("xpath=../../..").locator(".unit-input__error")).toContainText(copy.tripleError);
@@ -547,13 +557,13 @@ test("Slot numeric errors keep every following control in place (protects=stakes
   await expect(cooldown).toHaveAttribute("aria-invalid", "true");
   expect(await position(chatTarget)).toBe(chatTargetY);
 
-  const firstWeight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
-  const secondRowWeight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", DEFAULT_SETTINGS.symbols[1]?.name ?? ""));
-  const secondRowY = await position(secondRowWeight);
-  await firstWeight.fill("1.5");
-  await expect(firstWeight).toHaveAttribute("aria-invalid", "true");
-  await expect(firstWeight.locator("xpath=../../..").locator(".unit-input__error")).toBeVisible();
-  expect(await position(secondRowWeight)).toBe(secondRowY);
+  const firstTriple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
+  const secondRowTriple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", DEFAULT_SETTINGS.symbols[1]?.name ?? ""));
+  const secondRowY = await position(secondRowTriple);
+  await firstTriple.fill("1");
+  await expect(firstTriple).toHaveAttribute("aria-invalid", "true");
+  await expect(firstTriple.locator("xpath=../../..").locator(".unit-input__error")).toBeVisible();
+  expect(await position(secondRowTriple)).toBe(secondRowY);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
@@ -571,32 +581,41 @@ test("slot reel field reserves one error line at desktop width (protects=the ree
   await expect(payout).toBeVisible();
   expect((await errorLine.boundingBox())?.height).toBe(18);
   const payoutY = await top(payout);
-  const rateBottom = await pageRoot.locator(".slot-rate-line").evaluate((element) => element.getBoundingClientRect().bottom);
-  // Rate line, one error line, section gap and the field label: well below the former 54px reserve.
-  expect(payoutY - rateBottom).toBeLessThan(18 + 24 + 40);
+  const table = pageRoot.locator(".slot-reel-table");
+  const tableY = await top(table);
 
-  const firstWeight = pageRoot.getByLabel(SLOT_COPY.weightAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
-  await firstWeight.fill("1.5");
-  await expect(firstWeight).toHaveAttribute("aria-invalid", "true");
-  await expect(errorLine).toContainText(SLOT_COPY.weightError);
+  const firstTriple = pageRoot.getByLabel(SLOT_COPY.tripleAria.replace("{name}", DEFAULT_SETTINGS.symbols[0]?.name ?? ""));
+  await firstTriple.fill("1");
+  await expect(firstTriple).toHaveAttribute("aria-invalid", "true");
+  await expect(errorLine).toContainText(SLOT_COPY.tripleError);
   expect((await errorLine.boundingBox())?.height).toBe(18);
   expect(await top(payout)).toBe(payoutY);
+  expect(await top(table)).toBe(tableY);
 });
 
-test("slot reel rows stack at phone width without sideways scrolling (protects=every reel row fits a 390px viewport with its weight input fully visible; fails_when=the reel table scrolls sideways or a weight input leaves the viewport; no_claim=desktop table layout)", async ({ page }) => {
+test("slot reel rows stack at phone widths without sideways scrolling (protects=every reel row fits 320px and 390px viewports with its rarity and triple controls fully visible; fails_when=the reel table scrolls sideways or a row control leaves the viewport; no_claim=desktop table layout)", async ({ page }) => {
   await installSlotPage(page);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/channels/${CHANNEL_ID}/modules/emote_slots`);
 
-  const scroller = page.locator(".slot-reel-scroll");
-  await expect(scroller).toBeVisible();
-  expect(await scroller.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  const weights = page.locator('.slot-reel-table td[data-label] input[type="number"], .slot-reel-table td[data-label] input:not([type="radio"])');
-  expect(await weights.count()).toBeGreaterThan(0);
-  for (const input of await weights.all()) {
-    const inputBox = await box(input);
-    expect(inputBox.x).toBeGreaterThanOrEqual(0);
-    expect(inputBox.x + inputBox.width).toBeLessThanOrEqual(390);
+    const scroller = page.locator(".slot-reel-scroll");
+    await expect(scroller).toBeVisible();
+    expect(await scroller.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const rowControls = page.locator('.slot-reel-table td[data-label] input[type="number"]');
+    const rarityControls = page.locator('.slot-reel-table [role="combobox"]');
+    expect(await rowControls.count()).toBeGreaterThan(0);
+    await expect(rarityControls).toHaveCount(6);
+    for (const control of [...await rowControls.all(), ...await rarityControls.all()]) {
+      const controlBox = await box(control);
+      expect(controlBox.x).toBeGreaterThanOrEqual(0);
+      expect(controlBox.x + controlBox.width).toBeLessThanOrEqual(width);
+    }
+    for (const row of await page.locator(".slot-reel-table tbody tr").all()) {
+      const rarityBox = await box(row.getByRole("combobox"));
+      const tripleBox = await box(row.locator('input[type="number"]'));
+      expect(rarityBox.x + rarityBox.width).toBeLessThanOrEqual(tripleBox.x);
+    }
   }
 });
 

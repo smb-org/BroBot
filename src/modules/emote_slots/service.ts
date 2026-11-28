@@ -105,13 +105,13 @@ export const processEmoteSlotMessage = async (
   }
   if (settled.replayed) return { actions: [], diagnostics: [] };
   const result = settled.result as SlotSettlementResult;
-  const jackpotRow = event.settings.symbols.findIndex(({ isJackpot }) => isJackpot);
-  const isJackpot = result.symbols.every((index) => index === jackpotRow);
-  const textKind = isJackpot ? "jackpot" : result.pair ? "pair" : result.net > 0 ? "win" : "loss";
+  const legendaryIndex = event.settings.symbols.findIndex(({ rarity }) => rarity === "legendary");
+  const jackpotHit = result.symbols.every((index) => index === legendaryIndex);
+  const textKind = jackpotHit ? "jackpot" : result.pair ? "pair" : result.net > 0 ? "win" : "loss";
   const reply = formatSlotReply(result, event.settings.symbols, language, login, textKind,
     event.settings.texts[textKind], event.settings.pairPayoutBp);
   const action = isMessageEnabled(event.settings.texts, textKind, `${textKind}Enabled`)
-    ? isJackpot && event.settings.announceJackpot
+    ? jackpotHit && event.settings.announceJackpot
       ? { kind: "announcement" as const, text: reply, target: event.settings.chatTarget, automated: false }
       : { kind: "chat" as const, text: reply, target: event.settings.chatTarget, replyToMessageId: messageId, automated: false }
     : null;
@@ -125,6 +125,7 @@ export const processEmoteSlotMessage = async (
     return {
       source: symbol.source,
       code: symbol.code,
+      rarity: symbol.rarity,
       ...(symbol.twitchId === undefined ? {} : { twitchId: symbol.twitchId }),
       ...(symbol.sevenTvId === undefined ? {} : { sevenTvId: symbol.sevenTvId }),
       ...(missing ? { missing: true } : {}),

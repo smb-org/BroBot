@@ -4,13 +4,15 @@
 .settings-page--slot .settings-page__column:first-child { grid-column: 1 / -1; }
 .settings-page--slot .settings-page__column-stack { display: flex; min-width: 0; flex-direction: column; gap: 24px; }
 .slot-reel-field { min-width: 0; }
+.slot-reel-toolbar { display: flex; min-height: 40px; align-items: center; justify-content: space-between; gap: 12px; }
 .slot-reel-scroll { min-width: 0; overflow-x: auto; }
 .slot-reel-table { width: 100%; min-width: 640px; border-collapse: collapse; table-layout: fixed; }
 .slot-reel-table th { padding: 8px 6px; color: var(--text-3); font-size: 11px; font-weight: 600; text-align: left; }
 .slot-reel-table td { box-sizing: border-box; height: 56px; padding: 4px 6px; border-top: 1px solid var(--line); }
 .slot-reel-table th:nth-child(2) { width: 74px; }
-.slot-reel-table th:nth-child(3), .slot-reel-table th:nth-child(4) { width: 76px; }
-.slot-reel-table th:nth-child(5) { width: 62px; }
+.slot-reel-table th:nth-child(3) { width: 126px; }
+.slot-reel-table th:nth-child(4) { width: 76px; }
+.slot-reel-table th:nth-child(5) { width: 44px; }
 .slot-reel-table th:nth-child(6) { width: 132px; }
 .slot-symbol { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .slot-symbol-glyph, .slot-symbol img { width: 28px; height: 28px; flex: none; font-size: 22px; object-fit: contain; }
@@ -28,13 +30,13 @@
 .slot-reel-table .unit-input__description { display: none; }
 .slot-reel-table .unit-input__error { display: flex; min-height: 18px; height: 18px; align-items: center; overflow: hidden; white-space: nowrap; }
 .slot-reel-table .unit-input__error > .ui-truncated-text::before { display: block; overflow: hidden; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.slot-reel-table .ui-select { width: 114px; min-width: 0; }
+.slot-reel-table .ui-select__trigger { box-sizing: border-box; width: 100%; height: 32px; padding-inline: 6px; font-size: 12px; }
 .slot-multiplier { position: relative; width: 56px; }
 .slot-multiplier > span { position: absolute; z-index: 1; left: 7px; top: 6px; pointer-events: none; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 .slot-multiplier .unit-input__input { padding-left: 18px; }
-.slot-jackpot-radio { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); cursor: pointer; }
-.slot-jackpot-radio:disabled { cursor: not-allowed; }
-.slot-jackpot-row { color: var(--text-2); font-size: 12px; }
-.slot-rate-line { display: flex; height: 40px; align-items: center; gap: 12px; white-space: nowrap; font-size: 12px; }
+.slot-reel-table td:nth-child(5) .ui-button { width: 32px; min-width: 32px; }
+.slot-rate-line { display: flex; width: 420px; max-width: 100%; height: 40px; flex: 0 0 420px; align-items: center; gap: 12px; white-space: nowrap; font-size: 12px; }
 .slot-rate-value { margin-left: 8px; font-family: "IBM Plex Mono", ui-monospace, monospace; }
 .settings-page--slot .unit-input__error { min-height: 18px; height: 18px; align-items: flex-start; overflow: hidden; white-space: normal; }
 .settings-page--slot .unit-input__error > .ui-truncated-text::before { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-height: 18px; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
@@ -77,8 +79,12 @@
   .settings-page--slot .settings-page__column:first-child { grid-column: auto; }
 }
 @media (max-width: 768px) {
-  /* Stacked reel rows: symbol + source on top, labelled number fields below, picker last. */
+  /* Stacked reel rows: symbol + source on top, rarity and triple controls below, picker last. */
+  .slot-reel-toolbar { align-items: flex-start; flex-direction: column; gap: 4px; }
+  .slot-rate-line { width: 100%; height: auto; min-height: 40px; flex: 0 0 auto; align-items: flex-start; flex-direction: column; gap: 0; white-space: normal; }
+  .slot-rate-line .status-led { white-space: normal; }
   .slot-reel-table { min-width: 0; }
+  .slot-reel-table .ui-select { width: min(114px, 100%); }
   .slot-reel-table, .slot-reel-table tbody { display: block; }
   .slot-reel-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .slot-reel-table tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px 8px; padding: 10px 0; border-top: 1px solid var(--line); }

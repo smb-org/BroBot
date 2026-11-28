@@ -454,12 +454,12 @@ const expectedModuleSettings = {
   },
   emote_slots: {
     symbols: [
-      { id: "cherry", source: "emoji", code: "🍒", name: "Cherry", weight: 4, triple: 3, isJackpot: false },
-      { id: "lemon", source: "emoji", code: "🍋", name: "Lemon", weight: 4, triple: 3, isJackpot: false },
-      { id: "bell", source: "emoji", code: "🔔", name: "Bell", weight: 3, triple: 5, isJackpot: false },
-      { id: "star", source: "emoji", code: "⭐", name: "Star", weight: 2, triple: 8, isJackpot: false },
-      { id: "diamond", source: "emoji", code: "💎", name: "Diamond", weight: 2, triple: 8, isJackpot: false },
-      { id: "seven", source: "emoji", code: "7️⃣", name: "Seven", weight: 1, triple: 2, isJackpot: true },
+      { id: "cherry", source: "emoji", code: "🍒", name: "Cherry", rarity: "normal", triple: 3 },
+      { id: "lemon", source: "emoji", code: "🍋", name: "Lemon", rarity: "normal", triple: 3 },
+      { id: "bell", source: "emoji", code: "🔔", name: "Bell", rarity: "rare", triple: 5 },
+      { id: "star", source: "emoji", code: "⭐", name: "Star", rarity: "epic", triple: 8 },
+      { id: "diamond", source: "emoji", code: "💎", name: "Diamond", rarity: "epic", triple: 8 },
+      { id: "seven", source: "emoji", code: "7️⃣", name: "Seven", rarity: "legendary", triple: 2 },
     ],
     minStake: 15,
     defaultStake: 50,

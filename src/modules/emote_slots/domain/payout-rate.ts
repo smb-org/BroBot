@@ -1,4 +1,4 @@
-import { emoteSlotSettingsSchema, type EmoteSlotSettings } from "../contracts";
+import { EMOTE_SLOT_RARITY_WEIGHTS, emoteSlotSettingsSchema, type EmoteSlotSettings } from "../contracts";
 
 type SettingsParser = Pick<typeof emoteSlotSettingsSchema, "safeParse">;
 
@@ -42,14 +42,14 @@ export interface SlotPayoutRate {
  */
 export const calculateSlotPayoutRate = (settings: Pick<EmoteSlotSettings,
   "symbols" | "minStake" | "jackpotSeed" | "jackpotShareBp" | "pairPayoutBp">): SlotPayoutRate => {
-  const weights = settings.symbols.map(({ weight }) => BigInt(weight));
+  const weights = settings.symbols.map(({ rarity }) => BigInt(EMOTE_SLOT_RARITY_WEIGHTS[rarity]));
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0n);
   const weightCubed = totalWeight ** 3n;
-  const jackpotIndex = settings.symbols.findIndex(({ isJackpot }) => isJackpot);
+  const jackpotIndex = settings.symbols.findIndex(({ rarity }) => rarity === "legendary");
   const jackpotWeight = weights[jackpotIndex] ?? 0n;
   const tripleNumerator = settings.symbols.reduce((sum, symbol, index) => {
     const weight = weights[index] ?? 0n;
-    const triple = symbol.isJackpot ? 0n : BigInt(symbol.triple);
+    const triple = symbol.rarity === "legendary" ? 0n : BigInt(symbol.triple);
     return sum + weight ** 3n * triple;
   }, 0n);
   const minimumStake = BigInt(settings.minStake);

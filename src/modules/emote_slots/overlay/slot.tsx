@@ -116,7 +116,8 @@ const ReelSymbol = ({ symbol, index }: { symbol: SlotOverlaySymbol; index: numbe
   const [imageFailed, setImageFailed] = useState(false);
   const src = imageFailed ? null : emoteImageUrl(symbol);
   const codeFallback = src === null && symbol.source !== "emoji";
-  return <span className={`emote-slot-overlay__reel${codeFallback ? " emote-slot-overlay__reel--code" : ""}`} data-testid="emote-slot-reel" data-reel-index={index}>
+  const rarityClass = symbol.rarity === undefined ? "" : ` emote-slot-overlay__reel--${symbol.rarity}`;
+  return <span className={`emote-slot-overlay__reel${codeFallback ? " emote-slot-overlay__reel--code" : ""}${rarityClass}`} data-testid="emote-slot-reel" data-reel-index={index}>
     {src === null ? <span className={codeFallback ? "emote-slot-overlay__code" : "emote-slot-overlay__glyph"} title={symbol.code}>{symbol.code}</span> :
       <img src={src} alt="" onError={() => { setImageFailed(true); }} />}
   </span>;

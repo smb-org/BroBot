@@ -1,4 +1,4 @@
-import type { EmoteSlotSettings } from "../contracts";
+import { EMOTE_SLOT_RARITY_WEIGHTS, type EmoteSlotSettings } from "../contracts";
 
 const UINT32_RANGE = 2 ** 32;
 
@@ -26,11 +26,14 @@ const secureRandomUint32 = (): number => {
   return value[0] ?? 0;
 };
 
-export const drawSlotSymbols = (settings: Pick<EmoteSlotSettings, "symbols">): [number, number, number] => {
-  const weights = settings.symbols.map(({ weight }) => weight);
+export const drawSlotSymbols = (
+  settings: Pick<EmoteSlotSettings, "symbols">,
+  nextRandom: () => number = secureRandomUint32,
+): [number, number, number] => {
+  const weights = settings.symbols.map(({ rarity }) => EMOTE_SLOT_RARITY_WEIGHTS[rarity]);
   return [
-    weightedSymbolIndex(weights, secureRandomUint32),
-    weightedSymbolIndex(weights, secureRandomUint32),
-    weightedSymbolIndex(weights, secureRandomUint32),
+    weightedSymbolIndex(weights, nextRandom),
+    weightedSymbolIndex(weights, nextRandom),
+    weightedSymbolIndex(weights, nextRandom),
   ];
 };
