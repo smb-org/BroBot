@@ -201,6 +201,8 @@ tempVipsRoutes.post("/vips/grant", async (context) => {
     durationMs,
     maximumRemainingMs: settings.maximumDurationDays * DAY_MS,
     source: "dashboard",
+    regrantMode: settings.regrantMode,
+    maximumConcurrent: settings.maximumConcurrent,
   });
   return context.json(result);
 });

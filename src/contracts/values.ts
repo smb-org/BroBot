@@ -348,6 +348,7 @@ export const EVENT_CODES = [
   "text_commands.variable_update_failed",
   "temp_vips.granted",
   "temp_vips.extended",
+  "temp_vips.replaced",
   "temp_vips.imported",
   "temp_vips.ended",
   "temp_vips.released",

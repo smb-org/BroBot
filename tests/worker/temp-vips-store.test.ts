@@ -242,6 +242,132 @@ describe("temporary VIP operation queue", () => {
     }, { twitch: { add } });
   });
 
+  it("adds or replaces a temporary VIP expiry according to regrant mode", async () => {
+    await inStore(async (store, state) => {
+      insertRow(state.storage, { expiresAt: new Date(BASE_MS + 2 * DAY).toISOString() });
+
+      const added = await store.grant(grantInput({ operationId: "regrant-add" }));
+      expect(added).toMatchObject({ status: "extended", expiresAt: new Date(BASE_MS + 3 * DAY).toISOString() });
+    });
+
+    await inStore(async (store, state) => {
+      insertRow(state.storage, { expiresAt: new Date(BASE_MS + 2 * DAY).toISOString() });
+
+      const replaced = await store.grant(grantInput({ operationId: "regrant-replace", regrantMode: "replace" }));
+      expect(replaced).toMatchObject({ status: "replaced", expiresAt: new Date(BASE_MS + DAY).toISOString() });
+      expect(pendingEvents(store).some((event) => event.code === "temp_vips.replaced")).toBe(true);
+    });
+  });
+
+  it("checks add and replace caps against the duration each mode would leave", async () => {
+    await inStore(async (store, state) => {
+      insertRow(state.storage, { expiresAt: new Date(BASE_MS + 85 * DAY).toISOString() });
+
+      const added = await store.grant(grantInput({ operationId: "regrant-add-cap", durationMs: 6 * DAY }));
+      expect(added).toMatchObject({ status: "maximum_exceeded", allowedDurationMs: 5 * DAY });
+
+      const replaced = await store.grant(grantInput({
+        operationId: "regrant-replace-cap",
+        durationMs: 6 * DAY,
+        regrantMode: "replace",
+      }));
+      expect(replaced).toMatchObject({ status: "replaced", expiresAt: new Date(BASE_MS + 6 * DAY).toISOString() });
+
+      const tooLong = await store.grant(grantInput({
+        operationId: "regrant-replace-too-long",
+        durationMs: 91 * DAY,
+        regrantMode: "replace",
+      }));
+      expect(tooLong).toMatchObject({ status: "maximum_exceeded", allowedDurationMs: MAXIMUM });
+    });
+  });
+
+  it("rejects a new grant at the concurrent limit but still regrants an active temporary VIP", async () => {
+    await inStore(async (store, state) => {
+      insertRow(state.storage);
+      const rejected = await store.grant(grantInput({
+        operationId: "concurrent-limit-next",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(rejected).toMatchObject({ status: "limit_reached", limit: 1 });
+
+      const extended = await store.grant(grantInput({ operationId: "concurrent-limit-regrant", maximumConcurrent: 1 }));
+      expect(extended.status).toBe("extended");
+    });
+  });
+
+  it("counts a grant admitted while its Twitch confirmation is still pending", async () => {
+    let finishAdd: ((result: { ok: true }) => void) | undefined;
+    let markAddStarted: (() => void) | undefined;
+    const addStarted = new Promise<void>((resolve) => { markAddStarted = resolve; });
+    const add = vi.fn(() => {
+      markAddStarted?.();
+      return new Promise<{ ok: true }>((resolve) => { finishAdd = resolve; });
+    });
+
+    await inStore(async (store) => {
+      const pending = store.grant(grantInput({ operationId: "pending-limit-first", maximumConcurrent: 1 }));
+      await addStarted;
+      const rejected = await store.grant(grantInput({
+        operationId: "pending-limit-second",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(rejected).toMatchObject({ status: "limit_reached", limit: 1 });
+      finishAdd?.({ ok: true });
+      expect((await pending).status).toBe("granted");
+      expect(add).toHaveBeenCalledTimes(1);
+    }, { twitch: { add } });
+  });
+
+  it("keeps a failed-removal extension reserved while its regrant POST is pending", async () => {
+    let markAddStarted: (() => void) | undefined;
+    const addStarted = new Promise<void>((resolve) => { markAddStarted = resolve; });
+    let finishFirstAdd: ((result: { ok: true } | { ok: false; reason: string }) => void) | undefined;
+    let addCalls = 0;
+    const get = vi.fn().mockResolvedValue({ ok: true as const, isVip: false });
+    const add = vi.fn(() => {
+      addCalls += 1;
+      if (addCalls === 1) {
+        markAddStarted?.();
+        return new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => { finishFirstAdd = resolve; });
+      }
+      return Promise.resolve({ ok: true as const });
+    });
+
+    await inStore(async (store, state) => {
+      insertRow(state.storage, { removalFailedAt: BASE_NOW, removalAttempts: 1 });
+      const extension = store.extend({
+        operationId: "pending-extension-regrant",
+        person,
+        grantedBy: actor,
+        durationMs: DAY,
+        maximumRemainingMs: MAXIMUM,
+        source: "dashboard",
+      });
+      await addStarted;
+
+      const rejected = await store.grant(grantInput({
+        operationId: "grant-during-extension-regrant",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(rejected).toMatchObject({ status: "limit_reached", limit: 1 });
+
+      finishFirstAdd?.({ ok: false, reason: "forbidden" });
+      expect((await extension).status).toBe("rejected");
+
+      const granted = await store.grant(grantInput({
+        operationId: "grant-after-extension-regrant-fails",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(granted.status).toBe("granted");
+      expect(add).toHaveBeenCalledTimes(2);
+    }, { twitch: { get, add } });
+  });
+
   it("serializes concurrent grants for different users through the same runner", async () => {
     let finishFirstAdd: ((result: { ok: true }) => void) | undefined;
     let markFirstAddStarted: (() => void) | undefined;

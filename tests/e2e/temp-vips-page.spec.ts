@@ -14,7 +14,7 @@ const nowEpoch = Date.now();
 const now = new Date(nowEpoch).toISOString();
 const addTime = (durationMs: number): string => new Date(nowEpoch + durationMs).toISOString();
 const DAY_MS = 24 * 60 * 60 * 1_000;
-const settings = { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false };
+const settings = { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false, regrantMode: "add", maximumConcurrent: null };
 const moduleSettings = JSON.stringify(settings);
 const initialRows: ModuleTempVipRow[] = [
   {

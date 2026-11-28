@@ -177,6 +177,8 @@ import {
   type TempVipModuleDisableResult,
   type TempVipOutboxEvent,
 } from "./temp-vips";
+import { flushTempVipOutboxEvents, sendTempVipExpiryAnnouncement } from "./temp-vip-outbox";
+import { tempVipsSettingsSchema } from "../../modules/temp_vips/contracts";
 import {
   alarmRetryDelay,
   ChannelJobStore,
@@ -5428,106 +5430,7 @@ export class ChannelObject extends DurableObject<Env> {
         });
         if (prepared.outcome === "ready") await this.publish([prepared.message]);
       },
-      sendChat: async (text, idempotencyKey, attributions = [], stillValid, target, options) => {
-        const suppression = { reason: null as string | null };
-        const validateOutput = async (): Promise<boolean> => {
-          if (stillValid !== undefined && !await stillValid()) {
-            suppression.reason = "stale_before_send";
-            return false;
-          }
-          const [channelState, registration] = await Promise.all([
-            readDispatchChannelState(this.env.DB, channelId, new Date().toISOString()),
-            Promise.resolve(MODULES.find((module) => module.id === moduleId)),
-          ]);
-          const activation = channelState.activations.find((entry) => entry.moduleId === moduleId);
-          suppression.reason = chatOutputSuppressionReason({
-            moduleEnabled: registration?.mandatory === true || activation?.enabled === true,
-            mandatory: registration?.mandatory === true,
-            paused: channelState.controls.pause.active,
-            muted: channelState.controls.mute.active,
-          });
-          if (suppression.reason !== null) return false;
-          if (stillValid !== undefined && !await stillValid()) {
-            suppression.reason = "stale_before_send";
-            return false;
-          }
-          return true;
-        };
-        const claimBeforePost = async (): Promise<boolean | "rate_limited"> => {
-          if (!await validateOutput()) return false;
-          return await claimModuleAlarmSend(this.ctx.storage, idempotencyKey, Date.now(),
-            /^round:[^:]+:resolve$/u.test(idempotencyKey) ? POINTS_ANNOUNCE_AMBIGUOUS_MS : undefined,
-            { automated: options?.automated !== false });
-        };
-        const afterPost = async (
-          delivery: "sent" | "rejected" | "ambiguous" | "not_attempted",
-          _reason: string | null,
-          postedWelcomeClaimId?: string,
-          postedWelcomeOperationId?: string,
-        ): Promise<void> => {
-          if (delivery !== "not_attempted") {
-            await finishModuleAlarmSend(
-              this.ctx.storage,
-              idempotencyKey,
-              delivery,
-              Date.now(),
-              postedWelcomeClaimId,
-              postedWelcomeOperationId,
-            );
-          }
-        };
-        const result = await sendChatImpl(
-          this.env,
-          channelId,
-          text,
-          options?.replyToMessageId,
-          fetch,
-          validateOutput,
-          claimBeforePost,
-          attributions,
-          afterPost,
-          target ?? await readChannelDefaultChatTarget(this.env.DB, channelId),
-          options?.sourceBroadcasterUserId,
-          (senderId, messageText) => this.recordBotChatMessage(senderId, messageText),
-          options?.pointWelcome,
-        );
-        let attemptedAt: number | undefined;
-        let hasPersistedSendClaim = false;
-        if (result.reason === "already_attempted") {
-          const claim = await readModuleAlarmSendClaim(this.ctx.storage, idempotencyKey);
-          if (claim?.status === "sent") return {
-            sent: true,
-            reason: null,
-            retryable: false,
-            delivery: "delivered",
-            ...(claim.welcomeClaimId === undefined ? {} : { postedWelcomeClaimId: claim.welcomeClaimId }),
-            ...(claim.welcomeOperationId === undefined ? {} : { postedWelcomeOperationId: claim.welcomeOperationId }),
-          };
-          hasPersistedSendClaim = claim !== null;
-          attemptedAt = claim?.at;
-        }
-        const reason = suppression.reason ?? result.reason;
-        const retryable = !result.sent && suppression.reason === null && result.reason !== "stale_before_send" &&
-          result.reason !== "already_attempted" && result.delivery !== "ambiguous";
-        const ambiguous = result.reason === "already_attempted"
-          ? hasPersistedSendClaim
-          : result.delivery === "ambiguous";
-        const delivery = result.sent
-          ? "delivered"
-          : result.reason === "rate_limited" ? "rate_limited"
-            : ambiguous ? "ambiguous"
-              : result.delivery === "not_attempted" ? "not_attempted"
-                : "failed";
-        return {
-          sent: result.sent,
-          reason,
-          retryable,
-          delivery,
-          ...(result.postedWelcomeClaimId === undefined ? {} : { postedWelcomeClaimId: result.postedWelcomeClaimId }),
-          ...(result.postedWelcomeOperationId === undefined ? {} : { postedWelcomeOperationId: result.postedWelcomeOperationId }),
-          ...(attemptedAt === undefined ? {} : { attemptedAt }),
-        };
-      },
+      sendChat: (...args) => this.sendModuleChat(moduleId, channelId, sendChatImpl, ...args),
       chatActivityCount: () => this.getChatActivityCount(),
       resolveEventTimes: (now) => resolveModuleEventTimes(this.env.DB, channelId, now),
       streamState: async () => (await readChannelStreamState(this.env.DB, channelId))?.state ?? "unknown",
@@ -5656,6 +5559,113 @@ export class ChannelObject extends DurableObject<Env> {
       this.statisticsWordSeenByWindow.set(windowStart, { byChatter: new Map(), pairCount: 0 });
     }
     return true;
+  }
+
+  private async sendModuleChat(
+    moduleId: string,
+    channelId: string,
+    sendChatImpl: typeof sendChatMessage,
+    ...args: Parameters<ModuleAlarmContext["sendChat"]>
+  ): Promise<Awaited<ReturnType<ModuleAlarmContext["sendChat"]>>> {
+    const [text, idempotencyKey, attributions = [], stillValid, target, options] = args;
+    const suppression = { reason: null as string | null };
+    const validateOutput = async (): Promise<boolean> => {
+      if (stillValid !== undefined && !await stillValid()) {
+        suppression.reason = "stale_before_send";
+        return false;
+      }
+      const [channelState, registration] = await Promise.all([
+        readDispatchChannelState(this.env.DB, channelId, new Date().toISOString()),
+        Promise.resolve(MODULES.find((module) => module.id === moduleId)),
+      ]);
+      const activation = channelState.activations.find((entry) => entry.moduleId === moduleId);
+      suppression.reason = chatOutputSuppressionReason({
+        moduleEnabled: registration?.mandatory === true || activation?.enabled === true,
+        mandatory: registration?.mandatory === true,
+        paused: channelState.controls.pause.active,
+        muted: channelState.controls.mute.active,
+      });
+      if (suppression.reason !== null) return false;
+      if (stillValid !== undefined && !await stillValid()) {
+        suppression.reason = "stale_before_send";
+        return false;
+      }
+      return true;
+    };
+    const claimBeforePost = async (): Promise<boolean | "rate_limited"> => {
+      if (!await validateOutput()) return false;
+      return await claimModuleAlarmSend(this.ctx.storage, idempotencyKey, Date.now(),
+        /^round:[^:]+:resolve$/u.test(idempotencyKey) ? POINTS_ANNOUNCE_AMBIGUOUS_MS : undefined,
+        { automated: options?.automated !== false });
+    };
+    const afterPost = async (
+      delivery: "sent" | "rejected" | "ambiguous" | "not_attempted",
+      _reason: string | null,
+      postedWelcomeClaimId?: string,
+      postedWelcomeOperationId?: string,
+    ): Promise<void> => {
+      if (delivery !== "not_attempted") {
+        await finishModuleAlarmSend(
+          this.ctx.storage,
+          idempotencyKey,
+          delivery,
+          Date.now(),
+          postedWelcomeClaimId,
+          postedWelcomeOperationId,
+        );
+      }
+    };
+    const result = await sendChatImpl(
+      this.env,
+      channelId,
+      text,
+      options?.replyToMessageId,
+      fetch,
+      validateOutput,
+      claimBeforePost,
+      attributions,
+      afterPost,
+      target ?? await readChannelDefaultChatTarget(this.env.DB, channelId),
+      options?.sourceBroadcasterUserId,
+      (senderId, messageText) => this.recordBotChatMessage(senderId, messageText),
+      options?.pointWelcome,
+    );
+    let attemptedAt: number | undefined;
+    let hasPersistedSendClaim = false;
+    if (result.reason === "already_attempted") {
+      const claim = await readModuleAlarmSendClaim(this.ctx.storage, idempotencyKey);
+      if (claim?.status === "sent") return {
+        sent: true,
+        reason: null,
+        retryable: false,
+        delivery: "delivered",
+        ...(claim.welcomeClaimId === undefined ? {} : { postedWelcomeClaimId: claim.welcomeClaimId }),
+        ...(claim.welcomeOperationId === undefined ? {} : { postedWelcomeOperationId: claim.welcomeOperationId }),
+      };
+      hasPersistedSendClaim = claim !== null;
+      attemptedAt = claim?.at;
+    }
+    const reason = suppression.reason ?? result.reason;
+    const retryable = !result.sent && suppression.reason === null && result.reason !== "stale_before_send" &&
+      result.reason !== "already_attempted" && result.delivery !== "ambiguous";
+    const ambiguous = result.reason === "already_attempted"
+      ? hasPersistedSendClaim
+      : result.delivery === "ambiguous";
+    const delivery = result.sent
+      ? "delivered"
+      : result.reason === "rate_limited" ? "rate_limited"
+        : ambiguous ? "ambiguous"
+          : result.delivery === "not_attempted" ? "not_attempted"
+            : "failed";
+    return {
+      sent: result.sent,
+      reason,
+      retryable,
+      delivery,
+      ...(result.postedWelcomeClaimId === undefined ? {} : { postedWelcomeClaimId: result.postedWelcomeClaimId }),
+      ...(result.postedWelcomeOperationId === undefined ? {} : { postedWelcomeOperationId: result.postedWelcomeOperationId }),
+      ...(attemptedAt === undefined ? {} : { attemptedAt }),
+    };
   }
 
   /** Counts accepted chat in either stream state; timer baselines separate each interval state. */
@@ -7948,20 +7958,60 @@ export class ChannelObject extends DurableObject<Env> {
     const logged: TempVipOutboxEvent[] = store.pendingOutbox();
     if (logged.length === 0) return;
     try {
-      await this.env.DB.batch(logged.map((event) => this.env.DB.prepare(
-        `INSERT OR IGNORE INTO event_log
-          (event_id, channel_id, created_at, module_id, trigger_id, code, detail_json, actor_user_id)
-         VALUES (?, ?, ?, 'temp_vips', ?, ?, ?, ?)`,
-      ).bind(
-        event.eventId,
-        this.ownChannelId(),
-        event.createdAt,
-        event.operationId,
-        event.code as EventCode,
-        JSON.stringify(event.detail),
-        event.actorUserId,
-      )));
-      await store.acknowledgeOutbox(logged.map((event) => event.eventId));
+      const channelId = this.ownChannelId();
+      if (channelId === null) throw new Error("Temporary VIP outbox requires a named channel Durable Object.");
+      const announceExpiryEnabled = async (): Promise<boolean> => {
+        const row = await this.env.DB.prepare(
+          "SELECT settings FROM channel_modules WHERE channel_id = ? AND module_id = 'temp_vips'",
+        ).bind(channelId).first<{ settings: string }>();
+        if (row === null) return false;
+        let value: unknown;
+        try {
+          value = JSON.parse(row.settings) as unknown;
+        } catch {
+          return false;
+        }
+        const parsed = tempVipsSettingsSchema.safeParse(value);
+        return parsed.success && parsed.data.announceExpiry;
+      };
+      await flushTempVipOutboxEvents(logged, {
+        writeEventLog: async (events) => {
+          await this.env.DB.batch(events.map((event) => this.env.DB.prepare(
+            `INSERT OR IGNORE INTO event_log
+              (event_id, channel_id, created_at, module_id, trigger_id, code, detail_json, actor_user_id)
+             VALUES (?, ?, ?, 'temp_vips', ?, ?, ?, ?)`,
+          ).bind(
+            event.eventId,
+            channelId,
+            event.createdAt,
+            event.operationId,
+            event.code as EventCode,
+            JSON.stringify(event.detail),
+            event.actorUserId,
+          )));
+        },
+        acknowledge: (eventIds) => store.acknowledgeOutbox(eventIds),
+        announceExpiry: (event) => sendTempVipExpiryAnnouncement(event, {
+          now: () => Date.now(),
+          isEnabled: announceExpiryEnabled,
+          language: async () => {
+            const channel = await this.env.DB.prepare("SELECT language FROM channels WHERE channel_id = ?")
+              .bind(channelId).first<{ language: string }>();
+            return channel?.language === "en" ? "en" : "de";
+          },
+          send: (text, idempotencyKey, stillValid) => this.sendModuleChat(
+            "temp_vips",
+            channelId,
+            sendChatMessage,
+            text,
+            idempotencyKey,
+            [],
+            stillValid,
+            undefined,
+            { automated: true },
+          ),
+        }),
+      });
     } catch (error: unknown) {
       console.error("Temporary VIP event-log outbox remains pending.", this.ownChannelId(), error);
     }
