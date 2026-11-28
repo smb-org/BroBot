@@ -3789,6 +3789,22 @@ describe("ChannelObject realtime path", () => {
     await expect(object.getCachedAdSchedule()).resolves.toEqual({ schedule: newer, asOf: "2026-09-24T12:01:00.000Z" });
   });
 
+  it("runs the ads settings-change hook against the cached schedule at the current time", async () => {
+    vi.useFakeTimers();
+    const now = Date.parse("2026-09-24T12:00:00.000Z");
+    vi.setSystemTime(now);
+    const object = objectFor([]);
+    const schedule = adSchedule("2026-09-24T12:08:00.000Z");
+    await object.storeAdSchedule(schedule, new Date(now - 60_000).toISOString(), undefined, undefined, false);
+    mocks.refreshAdPrewarningAlarm.mockClear();
+
+    await object.runModuleAlarm("ads", "settings-changed", "settings");
+
+    expect(mocks.refreshAdPrewarningAlarm).toHaveBeenCalledOnce();
+    expect(mocks.refreshAdPrewarningAlarm.mock.calls[0]?.[2]).toEqual(schedule);
+    expect(mocks.refreshAdPrewarningAlarm.mock.calls[0]?.[6]).toBe(new Date(now).toISOString());
+  });
+
   it("retries failed alarm reconciliation independently of schedule changes and notices scope changes", async () => {
     const object = objectFor([]);
     const schedule = adSchedule("2026-09-24T19:00:00.000Z");

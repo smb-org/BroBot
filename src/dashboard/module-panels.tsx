@@ -361,7 +361,7 @@ const ModuleSettingsEditorQuery = ({ module, channelId, canManageContent, langua
       subtitle={page.subtitle}
       {...(page.badges === undefined ? {} : { badges: page.badges })}
       icon={page.icon}
-      {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : {})}
+      {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : module.id === "ads" ? { className: "settings-page--ads" } : {})}
       active={page.active}
       onToggle={page.onToggle}
       switchDisabled={page.switchDisabled}
@@ -958,7 +958,7 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
       onRemovePendingChange={setUrlRemovalPending}
       savingSettings={pending || urlRemovalPending} /> } : {})}
     icon={page.icon}
-    {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : {})}
+    {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : module.id === "ads" ? { className: "settings-page--ads" } : {})}
     active={page.active}
     onToggle={page.onToggle}
     switchDisabled={page.switchDisabled || pending || urlRemovalPending}

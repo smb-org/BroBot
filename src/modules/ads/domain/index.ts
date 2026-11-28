@@ -79,13 +79,15 @@ export const adsReminderTasksForSchedule = (
     .sort((left, right) => left.dueAtMs - right.dueAtMs);
 };
 
-/** Drops marks already passed or less than the shared five-second lead window away. */
+/** Keeps chat eligible until the break is imminent while dropping missed card marks. */
 export const pendingAdsReminderTasks = (
   settings: Parameters<typeof adsReminderTasksForSchedule>[0],
   schedule: AdsReminderSchedule,
   nowAtMs: number,
 ): AdsReminderTask[] => adsReminderTasksForSchedule(settings, schedule)
-  .filter((task) => task.dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS);
+  .filter((task) => task.kind === "chat"
+    ? (dateMs(task.nextAdAt) ?? Number.NEGATIVE_INFINITY) - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS
+    : task.dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS);
 
 export const earliestPendingAdsReminderAt = (
   settings: Parameters<typeof adsReminderTasksForSchedule>[0],

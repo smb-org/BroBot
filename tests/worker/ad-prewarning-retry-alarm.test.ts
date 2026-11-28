@@ -225,6 +225,63 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     });
   });
 
+  it("keeps the snoozed break alarm when a stale last-mark send finishes", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    vi.setSystemTime(dueAt);
+    const firstSchedule: AdSchedule = {
+      nextAdAt: "2026-09-24T12:01:00.000Z", duration: 60, lastAdAt: null,
+      prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    const snoozedSchedule: AdSchedule = {
+      ...firstSchedule, nextAdAt: "2026-09-24T12:08:00.000Z", snoozeCount: 1,
+    };
+    const replacementFirstMark = Date.parse(snoozedSchedule.nextAdAt ?? "") - 5 * 60_000;
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 60,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.",
+        overlayCardsEnabled: true, overlayCardMarks: [5, 1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: firstSchedule });
+    let resolveIdentity: ((identity: { userId: string }) => void) | undefined;
+    mocks.getBotIdentity.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveIdentity = resolve;
+    }));
+    mocks.getAppAccessToken.mockResolvedValue("app-token");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ is_sent: true, message_id: "message-stale" }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    await object.scheduleAdPrewarning(dueAt);
+    const staleAlarmRun = object.alarm();
+    await vi.waitFor(() => { expect(mocks.getBotIdentity).toHaveBeenCalledOnce(); });
+
+    await object.storeAdSchedule(snoozedSchedule, new Date(dueAt + 1).toISOString(), undefined, undefined, false);
+    await object.scheduleAdPrewarning(replacementFirstMark);
+    resolveIdentity?.({ userId: "bot-1" });
+    await staleAlarmRun;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: replacementFirstMark },
+    });
+
+    vi.setSystemTime(replacementFirstMark);
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: snoozedSchedule });
+    await object.alarm();
+
+    expect(enqueue).toHaveBeenCalledWith("ads-card:2026-09-24T12:08:00.000Z:5", {
+      text: "Ad in 5 minutes.", durationSeconds: 5, volumePercent: 0,
+    });
+  });
+
   it("drops old card marks when a snooze replaces the scheduled ad", async () => {
     vi.useFakeTimers();
     const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
@@ -302,6 +359,93 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     expect(enqueue).toHaveBeenCalledWith(`ads-break-over:${startedAt}`, {
       text: "Ad break over after 90 seconds.", durationSeconds: 5, volumePercent: 0,
     });
+  });
+
+  it("discards a break-over card when the stream went offline during the break", async () => {
+    vi.useFakeTimers();
+    const startedAt = "2026-09-24T12:00:00.000Z";
+    const endedAtMs = Date.parse(startedAt) + 90_000;
+    vi.setSystemTime(Date.parse(startedAt) + 30_000);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", overlayCardsEnabled: false,
+        breakOverCardEnabled: true, breakOverCardText: "Ad break over after {ads.duration} seconds." }),
+    });
+    const offlineDb = {
+      prepare: (query: string) => ({
+        bind: () => ({
+          first: () => Promise.resolve(query.includes("FROM channel_stream_state") ? {
+            state: "offline", source: "eventsub", changed_at: "2026-09-24T12:00:30.000Z",
+            started_at: startedAt, stream_id: "stream-1", checked_at: null, transition_generation: 2,
+          } : null),
+          all: () => Promise.resolve({ results: [] }),
+          run: () => Promise.resolve({ success: true }),
+        }),
+        first: () => Promise.resolve(null),
+        run: () => Promise.resolve({ success: true }),
+      }),
+    } as unknown as D1Database;
+    const object = objectFor("kanal-a");
+    (object as unknown as { env: Env }).env = { DB: offlineDb } as Env;
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    await object.scheduleAdBreakOver(startedAt, endedAtMs, 90);
+    vi.setSystemTime(endedAtMs);
+
+    await object.alarm();
+
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith("Ad break-over card skipped while the channel is offline.", {
+      channelId: "kanal-a", operationId: `ads-break-over:${startedAt}`,
+    });
+    debug.mockRestore();
+  });
+
+  it("skips a prewarning card when the stream is offline at its due mark", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const schedule: AdSchedule = {
+      nextAdAt: "2026-09-24T12:05:00.000Z", duration: 60, lastAdAt: null,
+      prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", prewarningTextEnabled: false,
+        overlayCardsEnabled: true, overlayCardMarks: [5, 1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    const offlineDb = {
+      prepare: (query: string) => ({
+        bind: () => ({
+          first: () => Promise.resolve(query.includes("FROM channel_stream_state") ? {
+            state: "offline", source: "eventsub", changed_at: "2026-09-24T11:59:00.000Z",
+            started_at: null, stream_id: null, checked_at: null, transition_generation: 2,
+          } : null),
+          all: () => Promise.resolve({ results: [] }),
+          run: () => Promise.resolve({ success: true }),
+        }),
+        first: () => Promise.resolve(null),
+        run: () => Promise.resolve({ success: true }),
+      }),
+    } as unknown as D1Database;
+    const object = objectFor("kanal-a");
+    (object as unknown as { env: Env }).env = { DB: offlineDb } as Env;
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    await object.scheduleAdPrewarning(dueAt);
+
+    await object.alarm();
+
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith("Ad prewarning card skipped while the channel is offline.", {
+      channelId: "kanal-a", operationId: "ads-card:2026-09-24T12:05:00.000Z:5",
+    });
+    debug.mockRestore();
   });
 
   it("clears the due warning when the schedule adapter reports a missing read scope", async () => {

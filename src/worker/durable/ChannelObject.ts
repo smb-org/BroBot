@@ -4388,7 +4388,7 @@ export class ChannelObject extends DurableObject<Env> {
       // Read after entering the queue: an EventSub or Helix schedule save that
       // was queued first must be the value reconciled by this panel read.
       const cache = await this.getCachedAdSchedule();
-      if (cache !== null) await this.reconcileAdPrewarning(cache.schedule, grantedScopes, cache.asOf);
+      if (cache !== null) await this.reconcileAdPrewarning(cache.schedule, grantedScopes, new Date().toISOString());
     });
   }
 
@@ -5168,6 +5168,9 @@ export class ChannelObject extends DurableObject<Env> {
         runModuleAlarm: (handlerKey: string, alarmKey: string, invocation?: unknown) => this.runModuleAlarm(
           moduleId, handlerKey, alarmKey, invocation,
         ),
+      } : {}),
+      ...(moduleId === "ads" ? {
+        reconcileAdsPrewarningAlarm: async () => { await this.reconcileCachedAdPrewarning(); },
       } : {}),
       ...(moduleId === "song_requests" ? {
         channelPoints: {
@@ -10784,6 +10787,27 @@ export class ChannelObject extends DurableObject<Env> {
       breakOverDueAt === undefined ? dueAtMs : Math.min(dueAtMs, breakOverDueAt));
   }
 
+  /** Reconciles an alarm only while the schedule observed by its caller is still current. */
+  public async reconcileAdPrewarningIfCurrent(
+    dueAtMs: number | null,
+    expectedGeneration: number,
+    expectedSchedule: { nextAdAt: string | null; lastAdAt: string | null },
+  ): Promise<boolean> {
+    await this.ensurePointRoundRecovery();
+    return await this.withAdScheduleOperation(async () => {
+      const [generation, cached] = await Promise.all([
+        this.ctx.storage.get<number>(AD_SCHEDULE_GENERATION_KEY),
+        this.ctx.storage.get<CachedAdSchedule>(AD_SCHEDULE_CACHE_KEY),
+      ]);
+      if ((generation ?? 0) !== expectedGeneration ||
+          (cached?.schedule.nextAdAt ?? null) !== expectedSchedule.nextAdAt ||
+          (cached?.schedule.lastAdAt ?? null) !== expectedSchedule.lastAdAt) return false;
+      if (dueAtMs === null) await this.clearAdPrewarning();
+      else await this.scheduleAdPrewarning(dueAtMs);
+      return true;
+    });
+  }
+
   public async clearAdPrewarning(): Promise<void> {
     await this.ensurePointRoundRecovery();
     await this.clearAlarmEntry(AD_PREWARNING_DEADLINE_KEY);
@@ -11612,6 +11636,10 @@ export class ChannelObject extends DurableObject<Env> {
       {
         schedule: async (dueAtMs) => { await this.scheduleAdPrewarning(dueAtMs); },
         clear: async () => { await this.clearAdPrewarning(); },
+        replanIfCurrent: async (dueAtMs, expected) => {
+          if (expected.generation === undefined) return false;
+          return await this.reconcileAdPrewarningIfCurrent(dueAtMs, expected.generation, expected);
+        },
         readScheduleGeneration: () => this.getAdScheduleGeneration(),
         readSchedule: async () => (await this.getCachedAdSchedule())?.schedule ?? null,
         claimPrewarningSend: async (scheduledDueAtMs) => await this.ctx.storage.transaction(async (transaction) => {

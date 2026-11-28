@@ -34,6 +34,7 @@ describe("ads card text preview", () => {
       }}
     />);
 
+    expect(screen.getByRole("status")).toHaveClass("overlay-alert", "overlay-alert--preview");
     expect(screen.getByRole("status")).toHaveTextContent("Ad break in 4 minutes.");
     expect(screen.getByLabelText("Preview")).toContainElement(screen.getByRole("status"));
   });

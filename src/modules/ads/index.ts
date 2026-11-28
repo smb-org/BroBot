@@ -1,4 +1,4 @@
-import type { BotModule, ModuleTemplateUsageSource } from "../contract";
+import type { BotModule, ModuleAlarmDefinition, ModuleTemplateUsageSource } from "../contract";
 import { ADS_TEMPLATE_FIELDS, adsSettingsForLanguage, adsSettingsReadSchema, adsSettingsSchema } from "./contracts";
 import { processAdBreak } from "./service";
 import { adsRoutes } from "./routes";
@@ -11,6 +11,18 @@ import { adsEventTimeLabel } from "./contracts/language";
 import { adsImmediateActionTexts } from "./action-locale";
 
 const adsPanelIcon = { paths: ["M6 8h12v8H6z", "M9 8V6h6v2", "M9 12h6", "M9 16v2h6v-2"] } as const;
+const ADS_SETTINGS_CHANGED_HANDLER = "settings-changed";
+
+const adsSettingsChangedAlarm: ModuleAlarmDefinition = {
+  key: ADS_SETTINGS_CHANGED_HANDLER,
+  handle: async (context, alarmKey) => {
+    if (alarmKey !== "settings") return;
+    if (context.reconcileAdsPrewarningAlarm === undefined) {
+      throw new Error("Ads prewarning reconciliation is unavailable.");
+    }
+    await context.reconcileAdsPrewarningAlarm();
+  },
+};
 
 const templateUsageSources = async (db: D1Database, channelId: string): Promise<readonly ModuleTemplateUsageSource[]> => {
   const row = await db.prepare("SELECT settings FROM channel_modules WHERE channel_id = ? AND module_id = ?")
@@ -52,6 +64,8 @@ export const adsModule: BotModule<typeof adsSettingsSchema> = {
   }],
   eventSubTypes: ["stream.online", "channel.ad_break.begin"],
   routes: adsRoutes,
+  alarms: [adsSettingsChangedAlarm],
+  settingsChangedAlarm: { handlerKey: ADS_SETTINGS_CHANGED_HANDLER, alarmKey: "settings" },
   panel: () => import("./panel"),
   liveTile: {
     load: async (channelId, signal) => {

@@ -1,6 +1,7 @@
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement } from "react";
 
 import { InspectorFieldRow, TemplateTextField, type SettingsCustomFieldProps, type TemplateTextFieldMessages, type TemplateTextFieldVariable } from "../../../dashboard/ui";
+import { OverlayAlertCard } from "../../overlay/AlertCard";
 import { ADS_OVERLAY_CARD_TEXT_MAX_LENGTH, type AdsSettings } from "../contracts";
 import { renderAdCardText, renderBreakOverCardText } from "../domain";
 import { adsSettingsEditorCatalog } from "./locale";
@@ -55,7 +56,7 @@ export const AdsOverlayCardTextField = (props: SettingsCustomFieldProps<AdsSetti
     />}
     <div className="ads-card-preview" aria-label={previewLabel}>
       <span className="ads-card-preview__label">{previewLabel}</span>
-      <section className="ads-card-preview__card" role="status"><p className="ads-card-preview__text">{preview}</p></section>
+      <OverlayAlertCard operationId="ads-card-preview" text={preview} style={{ "--overlay-alert-font-size": "32px" } as CSSProperties} preview />
     </div>
   </div>;
 };

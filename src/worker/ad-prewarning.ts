@@ -7,8 +7,8 @@ import {
   adsReminderTasksForSchedule,
   decideAdBreak,
   decideAdPrewarning,
-  earliestPendingAdsReminderAt,
   MINIMUM_AD_REMINDER_LEAD_MS,
+  pendingAdsReminderTasks,
   renderAdCardText,
   renderBreakOverCardText,
   type AdPrewarningDecision,
@@ -21,6 +21,7 @@ import {
   type ChannelModuleRecord,
 } from "./db/channel-modules";
 import { moduleBroadcasterScopeState } from "./module-scopes";
+import { readChannelStreamState } from "./db/stream-state";
 import { sendChatMessage } from "./chat";
 import { writeModuleDiagnostics } from "./event-log";
 import { getAppAccessToken } from "./app-token";
@@ -66,6 +67,11 @@ const channelLanguage = async (environment: AdPrewarningEnvironment, channelId: 
 export interface AdScheduler {
   schedule: (dueAtMs: number) => Promise<void>;
   clear: () => Promise<void>;
+  /** Replans the shared alarm only while the exact schedule generation is current. */
+  replanIfCurrent?: (
+    dueAtMs: number | null,
+    expected: { generation?: number; nextAdAt: string | null; lastAdAt: string | null },
+  ) => Promise<boolean>;
   /** Store a freshly fetched schedule through the channel object's generation guard. */
   storeSchedule?: (
     schedule: AdSchedule,
@@ -109,6 +115,11 @@ const channelObject = (
 ): {
   scheduleAdPrewarning: (dueAtMs: number) => Promise<void>;
   clearAdPrewarning: () => Promise<void>;
+  reconcileAdPrewarningIfCurrent: (
+    dueAtMs: number | null,
+    expectedGeneration: number,
+    expectedSchedule: { nextAdAt: string | null; lastAdAt: string | null },
+  ) => Promise<boolean>;
   storeAdSchedule: (
     schedule: AdSchedule,
     asOf: string,
@@ -158,6 +169,10 @@ const schedulerFor = (
   return {
     schedule: async (dueAtMs) => { await stub.scheduleAdPrewarning(dueAtMs); },
     clear: async () => { await stub.clearAdPrewarning(); },
+    replanIfCurrent: async (dueAtMs, expected) => {
+      if (expected.generation === undefined) return false;
+      return await stub.reconcileAdPrewarningIfCurrent(dueAtMs, expected.generation, expected);
+    },
     readScheduleGeneration: () => stub.getAdScheduleGeneration(),
     readSchedule: async () => (await stub.getCachedAdSchedule())?.schedule ?? null,
     storeSchedule: async (schedule, asOf, options) => {
@@ -301,12 +316,30 @@ const replanFromSchedule = async (
   adSchedule: { nextAdAt: string | null; lastAdAt: string | null },
   nowAtMs: number,
   breakOvers: readonly AdBreakOverAlarm[] = [],
+  expectedCurrent?: { generation?: number; nextAdAt: string | null; lastAdAt: string | null },
 ): Promise<void> => {
-  const reminderAt = earliestPendingAdsReminderAt(settings, adSchedule, nowAtMs);
+  // Marks already due were handled by this run (an overdue chat mark stays eligible for refreshes, not for re-arming).
+  const reminderAt = pendingAdsReminderTasks(settings, adSchedule, nowAtMs).find(({ dueAtMs }) => dueAtMs > nowAtMs)?.dueAtMs ?? null;
   const breakOverAt = breakOvers.map(({ dueAtMs }) => dueAtMs)
     .filter((dueAtMs) => dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS)
     .sort((left, right) => left - right)[0] ?? null;
   const dueAtMs = reminderAt === null ? breakOverAt : breakOverAt === null ? reminderAt : Math.min(reminderAt, breakOverAt);
+  if (expectedCurrent !== undefined) {
+    if (scheduler?.replanIfCurrent !== undefined && expectedCurrent.generation !== undefined) {
+      await scheduler.replanIfCurrent(dueAtMs, expectedCurrent);
+      return;
+    }
+    const [currentGeneration, currentSchedule] = await Promise.all([
+      scheduler?.readScheduleGeneration?.(),
+      scheduler?.readSchedule?.(),
+    ]);
+    if (expectedCurrent.generation !== undefined && currentGeneration !== undefined &&
+        currentGeneration !== expectedCurrent.generation) return;
+    if (currentSchedule !== undefined && (
+      (currentSchedule?.nextAdAt ?? null) !== expectedCurrent.nextAdAt ||
+      (currentSchedule?.lastAdAt ?? null) !== expectedCurrent.lastAdAt
+    )) return;
+  }
   if (dueAtMs === null) await clear(scheduler);
   else await schedule(scheduler, dueAtMs);
 };
@@ -399,11 +432,17 @@ export const processAdPrewarning = async (
 
   for (const breakOver of breakOvers.filter(({ dueAtMs }) => dueAtMs <= nowAtMs)) {
     if (settings.breakOverCardEnabled && scheduler?.enqueueOverlayAlert !== undefined) {
-      await scheduler.enqueueOverlayAlert(adBreakOverOperationId(breakOver.startedAt), {
-        text: renderBreakOverCardText(settings.breakOverCardText, breakOver.durationSeconds).slice(0, ADS_OVERLAY_CARD_TEXT_MAX_LENGTH),
-        durationSeconds: 5,
-        volumePercent: 0,
-      });
+      const operationId = adBreakOverOperationId(breakOver.startedAt);
+      const stream = await readChannelStreamState(environment.DB, channelId);
+      if (stream?.state === "offline") {
+        console.debug("Ad break-over card skipped while the channel is offline.", { channelId, operationId });
+      } else {
+        await scheduler.enqueueOverlayAlert(operationId, {
+          text: renderBreakOverCardText(settings.breakOverCardText, breakOver.durationSeconds).slice(0, ADS_OVERLAY_CARD_TEXT_MAX_LENGTH),
+          durationSeconds: 5,
+          volumePercent: 0,
+        });
+      }
     }
     await scheduler?.clearBreakOver?.(breakOver.startedAt);
   }
@@ -469,6 +508,7 @@ export const processAdPrewarning = async (
     ? adsReminderTasksForSchedule(settings, freshSchedule).filter((task) => Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000)
     : [];
   const validatedNextAdAt = freshSchedule.nextAdAt;
+  const validatedScheduleGeneration = await scheduler?.readScheduleGeneration?.();
   const scheduleIsStillCurrent = async (): Promise<boolean> => {
     const latestSchedule = await scheduler?.readSchedule?.() ?? null;
     return latestSchedule === null || latestSchedule.nextAdAt === validatedNextAdAt;
@@ -477,6 +517,11 @@ export const processAdPrewarning = async (
   for (const task of cardTasks) {
     if (scheduler?.enqueueOverlayAlert === undefined) continue;
     if (!await scheduleIsStillCurrent()) break;
+    const stream = await readChannelStreamState(environment.DB, channelId);
+    if (stream?.state === "offline") {
+      console.debug("Ad prewarning card skipped while the channel is offline.", { channelId, operationId: task.operationId });
+      continue;
+    }
     await scheduler.enqueueOverlayAlert(task.operationId, {
       text: renderAdCardText(settings.overlayCardText, task.minutes, {
         seconds: Math.max(0, Math.round((Date.parse(task.nextAdAt) - nowAtMs) / 1_000)),
@@ -543,7 +588,11 @@ export const processAdPrewarning = async (
   }
   if (diagnostics.length > 0) await writeDiagnostics(environment, channelId, triggerId, now, diagnostics);
   // A retryable failure keeps the claimed entry so ChannelObject's short retry backoff applies; the retry replans.
-  if (retryableFailureReason === null) await replanFromSchedule(scheduler, settings, freshSchedule, nowAtMs, breakOvers);
+  if (retryableFailureReason === null) await replanFromSchedule(scheduler, settings, freshSchedule, nowAtMs, breakOvers, {
+    ...(validatedScheduleGeneration === undefined ? {} : { generation: validatedScheduleGeneration }),
+    nextAdAt: freshSchedule.nextAdAt,
+    lastAdAt: freshSchedule.lastAdAt,
+  });
 
   // Throwing (rather than just logging above) gets ChannelObject's alarm
   // dispatcher to retry this occurrence through its short prewarning-specific

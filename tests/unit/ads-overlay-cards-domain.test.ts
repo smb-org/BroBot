@@ -52,6 +52,32 @@ describe("ad overlay card scheduling", () => {
       .toEqual([1]);
   });
 
+  it("keeps a chat warning eligible when a same-break refresh arrives after its mark", () => {
+    const settings = adsSettingsSchema.parse({
+      automatic: "auto", manual: "manual", leadSeconds: 60,
+      prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds}",
+      overlayCardsEnabled: true, overlayCardMarks: [5, 1], overlayCardText: "Ad in {ads.minutes}",
+    });
+    const refreshedSchedule = { nextAdAt: new Date(at + 59_000).toISOString(), lastAdAt: null };
+
+    expect(pendingAdsReminderTasks(settings, refreshedSchedule, at)).toEqual([
+      { kind: "chat", dueAtMs: at - 1_000, nextAdAt: refreshedSchedule.nextAdAt },
+    ]);
+    expect(earliestPendingAdsReminderAt(settings, refreshedSchedule, at)).toBe(at - 1_000);
+  });
+
+  it("keeps a pending chat retry on a refreshed break until five seconds before start", () => {
+    const settings = adsSettingsSchema.parse({
+      automatic: "auto", manual: "manual", leadSeconds: 60,
+      prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds}",
+      overlayCardsEnabled: false,
+    });
+    const refreshedSchedule = { nextAdAt: new Date(at + 59_000).toISOString(), lastAdAt: null };
+
+    expect(earliestPendingAdsReminderAt(settings, refreshedSchedule, at)).toBe(at - 1_000);
+    expect(pendingAdsReminderTasks(settings, refreshedSchedule, at + 54_001)).toEqual([]);
+  });
+
   it("cancels marks once the scheduled break has started", () => {
     const settings = baseSettings();
     const schedule = { nextAdAt, lastAdAt: "2026-09-21T12:10:01.000Z" };
