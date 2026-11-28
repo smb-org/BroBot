@@ -403,7 +403,7 @@ const expectedModuleSettings = {
     timeoutTextEnabled: true,
   },
   channel_events: {},
-  temp_vips: { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false },
+  temp_vips: { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false, regrantMode: "add", maximumConcurrent: null },
   quiz: { answerSeconds: 30, chatQuestions: true, pot: 500, revealSeconds: 8 },
   polls: {},
   channel_points: {},

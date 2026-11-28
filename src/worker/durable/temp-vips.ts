@@ -500,6 +500,7 @@ export class TempVipStore {
     userId: string,
     userLogin: string,
     request: Record<string, unknown>,
+    maximumConcurrent?: number | null,
   ): TempVipOperationSql {
     operationKey(operationId);
     const now = this.now();
@@ -519,6 +520,42 @@ export class TempVipStore {
       }
 
       const sequence = this.nextSequenceSync();
+      if (kind === "grant" && maximumConcurrent !== undefined && maximumConcurrent !== null) {
+        const alreadyOccupiesSlot = this.sql.exec<{ present: number }>(
+          `SELECT EXISTS(SELECT 1 FROM temp_vips
+            WHERE user_id = ? AND classification = 'temporary' AND expires_at IS NOT NULL)
+            OR EXISTS(SELECT 1 FROM temp_vip_ops
+              WHERE user_id = ? AND kind = 'grant' AND status != 'done') AS present`,
+          userId,
+          userId,
+        ).one().present === 1;
+        if (!alreadyOccupiesSlot) {
+          const occupied = this.sql.exec<{ count: number }>(
+            `SELECT
+               (SELECT COUNT(*) FROM temp_vips
+                 WHERE classification = 'temporary' AND expires_at IS NOT NULL)
+               +
+               (SELECT COUNT(DISTINCT candidate.user_id) FROM temp_vip_ops AS candidate
+                 WHERE candidate.kind = 'grant' AND candidate.status != 'done'
+                   AND NOT EXISTS(SELECT 1 FROM temp_vips
+                     WHERE temp_vips.user_id = candidate.user_id
+                       AND temp_vips.classification = 'temporary' AND temp_vips.expires_at IS NOT NULL)) AS count`,
+          ).one().count;
+          if (occupied >= maximumConcurrent) {
+            const result: ModuleTempVipResult = { status: "limit_reached", limit: maximumConcurrent };
+            this.sql.exec(
+              `INSERT INTO temp_vip_ops
+                (operation_id, kind, user_id, user_login, payload_json, status, attempts, next_attempt_at,
+                 result_json, created_at, finished_at, enqueue_sequence)
+               VALUES (?, ?, ?, ?, ?, 'done', 0, ?, ?, ?, ?, ?)`,
+              operationId, kind, userId, userLogin, payloadJson, now, JSON.stringify(result), now, now, sequence,
+            );
+            return this.sql.exec<TempVipOperationSql>(
+              "SELECT * FROM temp_vip_ops WHERE operation_id = ?", operationId,
+            ).one();
+          }
+        }
+      }
       this.sql.exec(
         `INSERT INTO temp_vip_ops
           (operation_id, kind, user_id, user_login, payload_json, status, attempts, next_attempt_at,
@@ -591,7 +628,7 @@ export class TempVipStore {
     now: string,
     attempts?: number,
   ): void {
-    if (result.status === "granted" || result.status === "extended") {
+    if (result.status === "granted" || result.status === "extended" || result.status === "replaced") {
       const removals = this.sql.exec<TempVipOperationSql>(
         `SELECT * FROM temp_vip_ops WHERE user_id = ? AND status = 'queued'
            AND kind IN ('end', 'expire') AND enqueue_sequence < ? ORDER BY enqueue_sequence`,
@@ -1024,6 +1061,8 @@ export class TempVipStore {
           latest.granted_by_user_id, "temp_vips.ended", {
             userId: latest.user_id,
             login: latest.user_login,
+            displayName: latest.user_display_name,
+            expiresAt: latest.expires_at,
             reason,
           });
         this.finishSync(operation.operation_id, result, completedAt, operation.attempts + 1);
@@ -1078,13 +1117,17 @@ export class TempVipStore {
             return;
           }
         }
+        const wasTemporary = existing?.classification === "temporary" && existing.expires_at !== null;
+        const replacesExpiry = wasTemporary && request.regrantMode === "replace";
         const expiresAt = existing === null
           ? request.expiresAt
-          : utc(Math.max(parseTime(now), existing.expires_at === null ? parseTime(now) : parseTime(existing.expires_at)) + durationMs);
+          : utc((replacesExpiry
+            ? parseTime(now)
+            : Math.max(parseTime(now), existing.expires_at === null ? parseTime(now) : parseTime(existing.expires_at))) + durationMs);
         const maximumRemainingMs = request.maximumRemainingMs;
         const remainingMs = parseTime(expiresAt) - parseTime(now);
         if (maximumRemainingMs !== undefined && remainingMs > maximumRemainingMs) {
-          const currentRemainingMs = existing?.expires_at === null || existing?.expires_at === undefined
+          const currentRemainingMs = replacesExpiry || existing?.expires_at === null || existing?.expires_at === undefined
             ? 0 : Math.max(0, parseTime(existing.expires_at) - parseTime(now));
           this.finishSync(operation.operation_id, {
             status: "maximum_exceeded",
@@ -1115,12 +1158,15 @@ export class TempVipStore {
             request.person.userId,
           );
           if (existing.confirmation === "confirmed") enqueueEventSync(this.sql, this.options.channelId,
-            operation.operation_id, 0, now, request.grantedBy?.userId ?? null, "temp_vips.extended", {
+            operation.operation_id, 0, now, request.grantedBy?.userId ?? null,
+            replacesExpiry ? "temp_vips.replaced" : "temp_vips.extended", {
               userId: existing.user_id, login: request.person.login, expiresAt,
             });
         }
         const row = rowFor(this.sql, request.person.userId);
-        const status = existing?.confirmation === "confirmed" ? "extended" : "intent_recorded";
+        const status = existing?.confirmation === "confirmed"
+          ? replacesExpiry ? "replaced" : "extended"
+          : "intent_recorded";
         this.finishSync(operation.operation_id, { status, ...(row === null ? {} : { row: publicRow(row) }), expiresAt }, now, operation.attempts);
         return;
       }
@@ -1248,17 +1294,19 @@ export class TempVipStore {
         durationMs: request.durationMs,
         maximumRemainingMs: request.maximumRemainingMs,
         source: request.source ?? "dashboard",
+        ...(request.regrantMode === undefined ? {} : { regrantMode: request.regrantMode }),
       };
       const current = rowFor(this.sql, event.person.userId);
       const created = current === null
         ? this.createGrantSync(pending, grantRequest, intentAt, now)
         : this.extendRowSync(current, request.person, request.grantedBy ?? null, request.durationMs,
-          request.maximumRemainingMs, request.source ?? "dashboard", pending.operation_id, now);
+          request.maximumRemainingMs, request.source ?? "dashboard", pending.operation_id, now, false,
+          grantRequest.regrantMode ?? "add");
       this.advanceTwitchStateSync(event.person.userId, event.eventSubTimestamp, now);
       this.finishCreationSync(pending, created, now, pending.attempts + 1);
       return created;
     });
-    if (result.status !== "granted" && result.status !== "extended") return;
+    if (result.status !== "granted" && result.status !== "extended" && result.status !== "replaced") return;
   }
 
   private async processDisableModule(
@@ -1328,6 +1376,8 @@ export class TempVipStore {
         latest.granted_by_user_id, "temp_vips.ended", {
           userId: latest.user_id,
           login: latest.user_login,
+          displayName: latest.user_display_name,
+          expiresAt: latest.expires_at,
           reason,
         });
       this.finishSync(operation.operation_id, { status: "ended", reason }, now, operation.attempts + 1);
@@ -1354,7 +1404,7 @@ export class TempVipStore {
     if (row !== null && row.removal_failed_at === null) {
       this.transaction(() => {
         const result = this.extendRowSync(row, request.person, request.grantedBy, request.durationMs,
-          request.maximumRemainingMs, request.source, operation.operation_id, now);
+          request.maximumRemainingMs, request.source, operation.operation_id, now, false, request.regrantMode ?? "add");
         this.finishCreationSync(operation, result, now, operation.attempts);
       });
       return;
@@ -1387,7 +1437,7 @@ export class TempVipStore {
           const result = current === null
             ? { status: "already_vip" }
             : this.extendRowSync(current, request.person, request.grantedBy, request.durationMs,
-              request.maximumRemainingMs, request.source, operation.operation_id, checkedAt, true);
+              request.maximumRemainingMs, request.source, operation.operation_id, checkedAt, true, request.regrantMode ?? "add");
           this.finishCreationSync(operation, result, checkedAt, operation.attempts + 1);
         });
         return;
@@ -1607,13 +1657,15 @@ export class TempVipStore {
         durationMs: request.durationMs,
         maximumRemainingMs: request.maximumRemainingMs,
         source: request.source ?? "dashboard",
+        ...(request.regrantMode === undefined ? {} : { regrantMode: request.regrantMode }),
       };
       this.transaction(() => {
         const current = rowFor(this.sql, operation.user_id);
         const result = current === null
           ? this.createGrantSync(operation, grantRequest, payload.intentAt ?? completedAt, completedAt)
           : this.extendRowSync(current, request.person, request.grantedBy ?? null, request.durationMs,
-            request.maximumRemainingMs, request.source ?? "dashboard", operation.operation_id, completedAt, true);
+            request.maximumRemainingMs, request.source ?? "dashboard", operation.operation_id, completedAt, true,
+            request.regrantMode ?? "add");
         this.finishCreationSync(operation, result, completedAt, operation.attempts + 1);
       });
       return;
@@ -1829,17 +1881,19 @@ export class TempVipStore {
     operationId: string,
     now: string,
     clearFailedRemoval = false,
+    regrantMode: "add" | "replace" = "add",
   ): ModuleTempVipResult {
     const nowMs = parseTime(now);
     const existingExpiry = row.expires_at === null ? nowMs : parseTime(row.expires_at);
     const wasTemporary = row.classification === "temporary" && row.expires_at !== null;
-    const expiresAtMs = (wasTemporary ? Math.max(nowMs, existingExpiry) : nowMs) + durationMs;
+    const replacesExpiry = wasTemporary && regrantMode === "replace";
+    const expiresAtMs = (wasTemporary && !replacesExpiry ? Math.max(nowMs, existingExpiry) : nowMs) + durationMs;
     const remaining = Math.max(0, expiresAtMs - nowMs);
     if (remaining > maximumRemainingMs) {
       const currentRemaining = Math.max(0, existingExpiry - nowMs);
       return {
         status: "maximum_exceeded",
-        allowedDurationMs: Math.max(0, maximumRemainingMs - currentRemaining),
+        allowedDurationMs: Math.max(0, maximumRemainingMs - (replacesExpiry ? 0 : currentRemaining)),
       };
     }
     this.sql.exec(
@@ -1855,10 +1909,10 @@ export class TempVipStore {
       row.user_id,
     );
     const updated = rowFor(this.sql, row.user_id);
-    const status = wasTemporary ? "extended" : "granted";
+    const status = wasTemporary ? replacesExpiry ? "replaced" : "extended" : "granted";
     const result: ModuleTempVipResult = { status, expiresAt: utc(expiresAtMs), ...(updated === null ? {} : { row: publicRow(updated) }) };
     enqueueEventSync(this.sql, this.options.channelId, operationId, 0, now, grantedBy?.userId ?? null,
-      wasTemporary ? "temp_vips.extended" : "temp_vips.granted", {
+      replacesExpiry ? "temp_vips.replaced" : wasTemporary ? "temp_vips.extended" : "temp_vips.granted", {
         userId: row.user_id,
         login: person.login,
         expiresAt: utc(expiresAtMs),
@@ -2182,6 +2236,10 @@ export class TempVipStore {
 
   public async grant(request: ModuleTempVipGrantRequest): Promise<ModuleTempVipResult> {
     this.validateDuration(request.durationMs, request.maximumRemainingMs);
+    const maximumConcurrent = request.maximumConcurrent ?? null;
+    if (maximumConcurrent !== null && (!Number.isSafeInteger(maximumConcurrent) || maximumConcurrent < 1 || maximumConcurrent > 100)) {
+      throw new Error("invalid_temp_vip_concurrent_limit");
+    }
     const operationId = operationKey(request.operationId);
     const payload = {
       person: request.person,
@@ -2189,8 +2247,13 @@ export class TempVipStore {
       durationMs: request.durationMs,
       maximumRemainingMs: request.maximumRemainingMs,
       source: request.source,
+      ...(request.regrantMode === undefined ? {} : { regrantMode: request.regrantMode }),
+      ...(request.maximumConcurrent === undefined ? {} : { maximumConcurrent: request.maximumConcurrent }),
     };
-    return this.enqueueAndWait(operationId, "grant", request.person.userId, request.person.login, payload);
+    const operation = this.enqueue(operationId, "grant", request.person.userId, request.person.login, payload, maximumConcurrent);
+    if (operation.status === "done") return this.pendingResult(operationId);
+    await this.rearm();
+    return this.waitForOperation(operationId);
   }
 
   public async replayGrant(operationIdValue: string, userId: string): Promise<ModuleTempVipResult | null> {
