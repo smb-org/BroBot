@@ -4392,7 +4392,12 @@ export class ChannelObject extends DurableObject<Env> {
     });
   }
 
-  private async reconcileAdPrewarning(schedule: AdsSchedule, grantedScopes?: readonly string[], asOf?: string): Promise<void> {
+  private async reconcileAdPrewarning(
+    schedule: AdsSchedule,
+    grantedScopes?: readonly string[],
+    asOf?: string,
+    excludedTaskIdentities: ReadonlySet<string> = new Set(),
+  ): Promise<void> {
     const channelId = this.ownChannelId();
     if (channelId === null) return;
     const scheduler: AdPrewarningScheduler = {
@@ -4400,7 +4405,16 @@ export class ChannelObject extends DurableObject<Env> {
       clear: () => this.clearAdPrewarning(),
     };
     try {
-      await refreshAdPrewarningAlarm(this.env, channelId, schedule, broadcasterHasScope, scheduler, grantedScopes, asOf);
+      await refreshAdPrewarningAlarm(
+        this.env,
+        channelId,
+        schedule,
+        broadcasterHasScope,
+        scheduler,
+        grantedScopes,
+        asOf,
+        excludedTaskIdentities,
+      );
       await this.ctx.storage.put(AD_PREWARNING_RECONCILED_KEY, {
         schedule: JSON.stringify(schedule),
         scopes: grantedScopes === undefined ? null : [...grantedScopes].sort((a, b) => a.localeCompare(b)).join("\u001f"),
@@ -10791,7 +10805,11 @@ export class ChannelObject extends DurableObject<Env> {
   public async reconcileAdPrewarningIfCurrent(
     dueAtMs: number | null,
     expectedGeneration: number,
-    expectedSchedule: { nextAdAt: string | null; lastAdAt: string | null },
+    expectedSchedule: {
+      nextAdAt: string | null;
+      lastAdAt: string | null;
+      handledTaskIdentities?: readonly string[];
+    },
   ): Promise<boolean> {
     await this.ensurePointRoundRecovery();
     return await this.withAdScheduleOperation(async () => {
@@ -10802,6 +10820,15 @@ export class ChannelObject extends DurableObject<Env> {
       if ((generation ?? 0) !== expectedGeneration ||
           (cached?.schedule.nextAdAt ?? null) !== expectedSchedule.nextAdAt ||
           (cached?.schedule.lastAdAt ?? null) !== expectedSchedule.lastAdAt) return false;
+      if (expectedSchedule.handledTaskIdentities !== undefined && cached !== undefined) {
+        await this.reconcileAdPrewarning(
+          cached.schedule,
+          ["channel:read:ads"],
+          new Date().toISOString(),
+          new Set(expectedSchedule.handledTaskIdentities),
+        );
+        return true;
+      }
       if (dueAtMs === null) await this.clearAdPrewarning();
       else await this.scheduleAdPrewarning(dueAtMs);
       return true;

@@ -4,6 +4,7 @@ import type { ModuleDiagnostic, ModuleOverlayAlertQueueItem } from "../modules/c
 import { adsModule } from "../modules/ads";
 import {
   adBreakOverOperationId,
+  adsReminderTaskIdentity,
   adsReminderTasksForSchedule,
   decideAdBreak,
   decideAdPrewarning,
@@ -70,7 +71,12 @@ export interface AdScheduler {
   /** Replans the shared alarm only while the exact schedule generation is current. */
   replanIfCurrent?: (
     dueAtMs: number | null,
-    expected: { generation?: number; nextAdAt: string | null; lastAdAt: string | null },
+    expected: {
+      generation?: number;
+      nextAdAt: string | null;
+      lastAdAt: string | null;
+      handledTaskIdentities?: readonly string[];
+    },
   ) => Promise<boolean>;
   /** Store a freshly fetched schedule through the channel object's generation guard. */
   storeSchedule?: (
@@ -118,7 +124,11 @@ const channelObject = (
   reconcileAdPrewarningIfCurrent: (
     dueAtMs: number | null,
     expectedGeneration: number,
-    expectedSchedule: { nextAdAt: string | null; lastAdAt: string | null },
+    expectedSchedule: {
+      nextAdAt: string | null;
+      lastAdAt: string | null;
+      handledTaskIdentities?: readonly string[];
+    },
   ) => Promise<boolean>;
   storeAdSchedule: (
     schedule: AdSchedule,
@@ -316,17 +326,26 @@ const replanFromSchedule = async (
   adSchedule: { nextAdAt: string | null; lastAdAt: string | null },
   nowAtMs: number,
   breakOvers: readonly AdBreakOverAlarm[] = [],
-  expectedCurrent?: { generation?: number; nextAdAt: string | null; lastAdAt: string | null },
+  expectedCurrent?: {
+    generation?: number;
+    nextAdAt: string | null;
+    lastAdAt: string | null;
+    handledTaskIdentities?: readonly string[];
+  },
+  handledTaskIdentities: ReadonlySet<string> = new Set(),
 ): Promise<void> => {
-  // Marks already due were handled by this run (an overdue chat mark stays eligible for refreshes, not for re-arming).
-  const reminderAt = pendingAdsReminderTasks(settings, adSchedule, nowAtMs).find(({ dueAtMs }) => dueAtMs > nowAtMs)?.dueAtMs ?? null;
+  const reminderAt = pendingAdsReminderTasks(settings, adSchedule, nowAtMs)
+    .find((task) => !handledTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
   const breakOverAt = breakOvers.map(({ dueAtMs }) => dueAtMs)
     .filter((dueAtMs) => dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS)
     .sort((left, right) => left - right)[0] ?? null;
   const dueAtMs = reminderAt === null ? breakOverAt : breakOverAt === null ? reminderAt : Math.min(reminderAt, breakOverAt);
   if (expectedCurrent !== undefined) {
     if (scheduler?.replanIfCurrent !== undefined && expectedCurrent.generation !== undefined) {
-      await scheduler.replanIfCurrent(dueAtMs, expectedCurrent);
+      await scheduler.replanIfCurrent(dueAtMs, {
+        ...expectedCurrent,
+        handledTaskIdentities: [...handledTaskIdentities],
+      });
       return;
     }
     const [currentGeneration, currentSchedule] = await Promise.all([
@@ -514,12 +533,14 @@ export const processAdPrewarning = async (
     return latestSchedule === null || latestSchedule.nextAdAt === validatedNextAdAt;
   };
   const cardTasks = dueTasks.filter((task): task is Extract<AdsReminderTask, { kind: "card" }> => task.kind === "card");
+  const handledTaskIdentities = new Set<string>();
   for (const task of cardTasks) {
     if (scheduler?.enqueueOverlayAlert === undefined) continue;
     if (!await scheduleIsStillCurrent()) break;
     const stream = await readChannelStreamState(environment.DB, channelId);
     if (stream?.state === "offline") {
       console.debug("Ad prewarning card skipped while the channel is offline.", { channelId, operationId: task.operationId });
+      handledTaskIdentities.add(adsReminderTaskIdentity(task));
       continue;
     }
     await scheduler.enqueueOverlayAlert(task.operationId, {
@@ -530,6 +551,7 @@ export const processAdPrewarning = async (
       durationSeconds: 5,
       volumePercent: 0,
     });
+    handledTaskIdentities.add(adsReminderTaskIdentity(task));
   }
 
   // The chat decision always runs against the planned occurrence, so a snooze is recorded as `rescheduled`.
@@ -540,6 +562,7 @@ export const processAdPrewarning = async (
   const chatTask = adsReminderTasksForSchedule(settings, plannedSchedule)
     .find((task): task is Extract<AdsReminderTask, { kind: "chat" }> =>
       task.kind === "chat" && Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000);
+  const dueChatTask = dueTasks.find((task): task is Extract<AdsReminderTask, { kind: "chat" }> => task.kind === "chat");
   const diagnostics: ModuleDiagnostic[] = [];
   let retryableFailureReason: string | null = null;
   if (chatTask !== undefined) {
@@ -552,38 +575,41 @@ export const processAdPrewarning = async (
     });
     diagnostics.push({ code: decisionCode(decision), detail: decisionDetail(decision) });
     if (decision.kind === "announce") {
-    // sendChatMessage still awaits bot identity and an access token before
-    // its own POST, so a snooze can land after the recheck above but before
-    // that call goes out. stillValid re-reads the cache one more time right
-    // before the POST -- the smallest remaining window (see the `ponytail:`
-    // note on sendChatMessage's `stillValid` parameter).
-    const sent = await sendChatMessage(
-      environment,
-      channelId,
-      decision.text,
-      undefined,
-      fetcher,
-      scheduleIsStillCurrent,
-      async () => await scheduler?.claimPrewarningSend?.(scheduledDueAtMs) ?? true,
-      [],
-      undefined,
-      settings.prewarningTarget,
-      undefined,
-      scheduler?.recordSentChatMessage,
-    );
-    if (sent.truncated) {
-      diagnostics.push({ code: "template_truncated" satisfies EventCode, detail: { current: decision.text.length } });
-    }
-    if (sent.sent) {
-      diagnostics.push({ code: "host.chat.sent" satisfies EventCode, detail: sent.detail });
-    } else if (sent.reason === "stale_before_send") {
-      diagnostics.push({ code: "host.chat.skipped" satisfies EventCode, detail: sent.detail });
-    } else if (sent.reason === "already_attempted") {
-      diagnostics.push({ code: "host.chat.skipped" satisfies EventCode, detail: { reason: sent.reason } });
-    } else {
-      diagnostics.push({ code: "host.chat.failed" satisfies EventCode, detail: { reason: sent.reason, ...sent.detail } });
-      if (isRetryablePrePostFailure(sent.reason)) retryableFailureReason = sent.reason;
-    }
+      // sendChatMessage still awaits bot identity and an access token before
+      // its own POST, so a snooze can land after the recheck above but before
+      // that call goes out. stillValid re-reads the cache one more time right
+      // before the POST -- the smallest remaining window (see the `ponytail:`
+      // note on sendChatMessage's `stillValid` parameter).
+      const sent = await sendChatMessage(
+        environment,
+        channelId,
+        decision.text,
+        undefined,
+        fetcher,
+        scheduleIsStillCurrent,
+        async () => await scheduler?.claimPrewarningSend?.(scheduledDueAtMs) ?? true,
+        [],
+        undefined,
+        settings.prewarningTarget,
+        undefined,
+        scheduler?.recordSentChatMessage,
+      );
+      if (sent.truncated) {
+        diagnostics.push({ code: "template_truncated" satisfies EventCode, detail: { current: decision.text.length } });
+      }
+      if (sent.sent) {
+        diagnostics.push({ code: "host.chat.sent" satisfies EventCode, detail: sent.detail });
+      } else if (sent.reason === "stale_before_send") {
+        diagnostics.push({ code: "host.chat.skipped" satisfies EventCode, detail: sent.detail });
+      } else if (sent.reason === "already_attempted") {
+        diagnostics.push({ code: "host.chat.skipped" satisfies EventCode, detail: { reason: sent.reason } });
+      } else {
+        diagnostics.push({ code: "host.chat.failed" satisfies EventCode, detail: { reason: sent.reason, ...sent.detail } });
+        if (isRetryablePrePostFailure(sent.reason)) retryableFailureReason = sent.reason;
+      }
+      if (retryableFailureReason === null && dueChatTask !== undefined) {
+        handledTaskIdentities.add(adsReminderTaskIdentity(dueChatTask));
+      }
     }
   }
   if (diagnostics.length > 0) await writeDiagnostics(environment, channelId, triggerId, now, diagnostics);
@@ -592,7 +618,7 @@ export const processAdPrewarning = async (
     ...(validatedScheduleGeneration === undefined ? {} : { generation: validatedScheduleGeneration }),
     nextAdAt: freshSchedule.nextAdAt,
     lastAdAt: freshSchedule.lastAdAt,
-  });
+  }, handledTaskIdentities);
 
   // Throwing (rather than just logging above) gets ChannelObject's alarm
   // dispatcher to retry this occurrence through its short prewarning-specific

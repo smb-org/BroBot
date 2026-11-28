@@ -45,6 +45,7 @@ export const refreshAdPrewarningAlarm = async (
   schedulerOverride?: AdPrewarningScheduler | null,
   grantedScopes?: readonly string[],
   asOf?: string,
+  excludedTaskIdentities: ReadonlySet<string> = new Set(),
 ): Promise<void> => {
   const scheduler = schedulerOverride === undefined ? schedulerFor(environment, channelId) : schedulerOverride;
   const row = await environment.DB.prepare(
@@ -89,7 +90,12 @@ export const refreshAdPrewarningAlarm = async (
     return;
   }
   const nowAtMs = asOf === undefined ? Date.now() : Date.parse(asOf);
-  const dueAtMs = earliestPendingAdsReminderAt(settings.data, schedule, Number.isFinite(nowAtMs) ? nowAtMs : Date.now());
+  const dueAtMs = earliestPendingAdsReminderAt(
+    settings.data,
+    schedule,
+    Number.isFinite(nowAtMs) ? nowAtMs : Date.now(),
+    excludedTaskIdentities,
+  );
   if (dueAtMs === null) await clearPrewarning(scheduler);
   else await scheduler?.schedule(dueAtMs);
 };

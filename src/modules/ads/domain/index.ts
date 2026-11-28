@@ -49,6 +49,10 @@ export type AdsReminderTask =
   | { kind: "chat"; dueAtMs: number; nextAdAt: string }
   | { kind: "card"; dueAtMs: number; nextAdAt: string; minutes: number; operationId: string };
 
+export const adsReminderTaskIdentity = (task: AdsReminderTask): string => task.kind === "chat"
+  ? `chat:${task.nextAdAt}:${String(task.dueAtMs)}`
+  : `card:${String(task.minutes)}:${task.nextAdAt}`;
+
 type AdsReminderSchedule = Pick<AdPrewarningSchedule, "nextAdAt" | "lastAdAt">;
 
 /** Builds the schedule-identity-bound chat and overlay reminders in time order. */
@@ -93,7 +97,9 @@ export const earliestPendingAdsReminderAt = (
   settings: Parameters<typeof adsReminderTasksForSchedule>[0],
   schedule: AdsReminderSchedule,
   nowAtMs: number,
-): number | null => pendingAdsReminderTasks(settings, schedule, nowAtMs)[0]?.dueAtMs ?? null;
+  excludedTaskIdentities: ReadonlySet<string> = new Set(),
+): number | null => pendingAdsReminderTasks(settings, schedule, nowAtMs)
+  .find((task) => !excludedTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
 
 const finiteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
