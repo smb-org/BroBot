@@ -940,6 +940,8 @@ export interface ModuleAlarmContext {
       detail: Readonly<Record<string, string | number | boolean | null>>;
     };
   }>;
+  /** Replays a persisted terminal shoutout diagnostic before the alarm skips live-state checks. */
+  recoverShoutoutDiagnostic?: (idempotencyKey: string) => Promise<boolean>;
   /** Worker bindings for modules whose serialized lifecycle calls use Helix. */
   environment?: Env;
   /** Actor-scoped guards for route operations executed inside the alarm lane. */

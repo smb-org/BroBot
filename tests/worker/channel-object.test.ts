@@ -1182,6 +1182,81 @@ describe("ChannelObject realtime path", () => {
       }
     });
 
+    it("restores a missing retry from an original cooldown alarm before credentials", async () => {
+      vi.useFakeTimers();
+      const start = Date.parse("2026-11-20T14:00:00.000Z");
+      vi.setSystemTime(start);
+      const channelId = "raid_original_retry_recovery";
+      const triggerId = "raid-original-recovery-trigger";
+      const alarmKey = `raid:${triggerId}:shoutout`;
+      const retryKey = `${alarmKey}:retry`;
+      const retryAt = start + 120_000;
+      const giveUpAt = retryAt + 10 * 60_000;
+      const values = new Map<string, unknown>([["module_alarm:send_claims", {
+        [`raid:shoutout:${alarmKey}`]: {
+          status: "rate_limited",
+          at: start - 1_000,
+          retryAt,
+          giveUpAt,
+          retryFailureLogged: false,
+        },
+      }]]);
+      const tokenKeys = JSON.stringify({
+        active: { id: "raid-original-recovery-key", key: Buffer.from(new Uint8Array(32).fill(37)).toString("base64url") },
+        retired: [],
+      });
+      try {
+        await database.prepare(
+          `INSERT INTO channels (channel_id, login, display_name, created_at, updated_at)
+           VALUES (?, ?, ?, '2026-09-18T00:00:00.000Z', '2026-09-18T00:00:00.000Z')`,
+        ).bind(channelId, channelId, channelId).run();
+        await database.prepare(
+          "INSERT INTO channel_modules (channel_id, module_id, enabled, settings) VALUES (?, 'raid', 1, ?)",
+        ).bind(channelId, JSON.stringify(raidModule.defaultSettings)).run();
+        await database.prepare(
+          "INSERT INTO channel_stream_state (channel_id, state, changed_at, source) VALUES (?, 'online', ?, 'eventsub')",
+        ).bind(channelId, new Date(start).toISOString()).run();
+
+        const object = objectFor([], database, values, channelId);
+        (object as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
+        mocks.getAppAccessToken.mockRejectedValue(new Error("Application token unavailable"));
+        mocks.helixRequest.mockReset();
+        await object.writeModuleStorageValue("raid", `action:${alarmKey}`, {
+          triggerId,
+          action: { kind: "shoutout", targetChannelId: "source-recovery", targetLogin: "fern_fable" },
+          retried: false,
+        } satisfies RaidAlarmPayload);
+        await object.scheduleModuleAlarm("raid", RAID_ACTION_ALARM_HANDLER, alarmKey, start);
+        expect(storageOf(object).values.get("channel:alarm_schedule")).not.toHaveProperty(`module:raid:${retryKey}`);
+
+        await object.alarm();
+
+        expect(mocks.getAppAccessToken).not.toHaveBeenCalled();
+        expect(mocks.helixRequest).not.toHaveBeenCalled();
+        expect(values.get(`module:raid:storage:action:${retryKey}`)).toMatchObject({
+          triggerId,
+          action: { kind: "shoutout", targetChannelId: "source-recovery", targetLogin: "fern_fable" },
+          retried: true,
+          giveUpAt,
+        });
+        expect(values.get("channel:alarm_schedule")).toMatchObject({
+          [`module:raid:${retryKey}`]: { deadline: retryAt, handler: "module:raid:actions" },
+        });
+        expect(values.has(`module:raid:storage:action:${alarmKey}`)).toBe(false);
+        const failureCount = await database.prepare(
+          "SELECT COUNT(*) AS count FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed'",
+        ).bind(channelId, triggerId).first<{ count: number }>();
+        expect(failureCount?.count).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("recovers the retry after restart and token failure, drops a second 429, and skips offline work", async () => {
       vi.useFakeTimers();
       const start = Date.parse("2026-11-20T12:00:00.000Z");
@@ -1431,19 +1506,62 @@ describe("ChannelObject realtime path", () => {
         });
         expect(mocks.helixRequest).toHaveBeenCalledTimes(1);
 
+        // Fail the real event_log insert once while the terminal diagnostic is still owed.
+        const prepareStatement = database.prepare.bind(database);
+        let failedTerminalWrite = false;
+        vi.spyOn(database, "prepare").mockImplementation((sql: string) => {
+          const claims = storageOf(object).values.get("module_alarm:send_claims") as Record<string, unknown>;
+          const originalClaim = claims[`raid:shoutout:${alarmKey}`] as Record<string, unknown> | undefined;
+          if (!failedTerminalWrite && /insert\s+(or\s+ignore\s+)?into\s+event_log/i.test(sql) &&
+              originalClaim?.status === "failed" && originalClaim.terminalDiagnostic !== undefined) {
+            failedTerminalWrite = true;
+            throw new Error("Event log write failed.");
+          }
+          return prepareStatement(sql);
+        });
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+
         for (let now = retryAt; now <= giveUpAt; now += 60_000) {
           vi.setSystemTime(now);
           await object.alarm();
         }
 
         expect(mocks.helixRequest).toHaveBeenCalledTimes(1);
-        expect(storageOf(object).values.has(retryStorageKey)).toBe(false);
+        expect(failedTerminalWrite).toBe(true);
+        expect(storageOf(object).values.has(retryStorageKey)).toBe(true);
         const alarmTable = storageOf(object).values.get("channel:alarm_schedule") as Record<string, unknown> | undefined;
-        expect(alarmTable?.[retryAlarmKey]).toBeUndefined();
+        expect(alarmTable?.[retryAlarmKey]).toBeDefined();
         expect(storageOf(object).values.get("module_alarm:send_claims")).toMatchObject({
           [`raid:shoutout:${alarmKey}`]: { status: "failed", failureReason: "app_token_unavailable" },
           [`raid:shoutout:${alarmKey}:retry`]: { status: "failed", failureReason: "app_token_unavailable" },
         });
+        expect(storageOf(object).values.get("module_alarm:send_claims")).toMatchObject({
+          [`raid:shoutout:${alarmKey}`]: {
+            terminalDiagnostic: {
+              triggerId,
+              detail: { cause: "app_token_unavailable", retried: true },
+            },
+          },
+        });
+        const failuresBeforeDiagnosticRecovery = await database.prepare(
+          "SELECT COUNT(*) AS count FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed'",
+        ).bind(channelId, triggerId).first<{ count: number }>();
+        expect(failuresBeforeDiagnosticRecovery?.count).toBe(1);
+
+        const restarted = objectFor([], database, storageOf(object).values, channelId);
+        (restarted as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
+        vi.setSystemTime(giveUpAt + 60_000);
+        await restarted.alarm();
+
+        expect(storageOf(restarted).values.has(retryStorageKey)).toBe(false);
+        const claims = storageOf(restarted).values.get("module_alarm:send_claims") as
+          Record<string, { terminalDiagnostic?: unknown }> | undefined;
+        expect(claims?.[`raid:shoutout:${alarmKey}`]?.terminalDiagnostic).toBeUndefined();
         const failures = await database.prepare(
           "SELECT detail_json FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed' ORDER BY created_at, seq",
         ).bind(channelId, triggerId).all<{ detail_json: string }>();
@@ -1453,8 +1571,8 @@ describe("ChannelObject realtime path", () => {
           expect.objectContaining({ cause: "app_token_unavailable", retried: true }),
         ]);
 
-        vi.setSystemTime(giveUpAt + 60_000);
-        await object.alarm();
+        vi.setSystemTime(giveUpAt + 120_000);
+        await restarted.alarm();
         expect(mocks.helixRequest).toHaveBeenCalledTimes(1);
         const failureCount = await database.prepare(
           "SELECT COUNT(*) AS count FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed'",

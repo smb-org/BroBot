@@ -11,6 +11,10 @@ export type ModuleAlarmSendClaim = {
   giveUpAt?: number;
   retryFailureLogged?: boolean;
   failureReason?: string;
+  terminalDiagnostic?: {
+    triggerId: string;
+    detail: Record<string, unknown>;
+  };
   welcomeClaimId?: string;
   welcomeOperationId?: string;
 };
@@ -115,14 +119,25 @@ export const markModuleAlarmSendRateLimitedInTransaction = async (
 export const finishModuleAlarmSendClaims = async (
   storage: ClaimStorage,
   occurrenceKeys: readonly string[],
-  outcome: { status: "sent" } | { status: "failed"; failureReason: string },
+  outcome: { status: "sent" } | {
+    status: "failed";
+    failureReason: string;
+    terminalDiagnostic?: ModuleAlarmSendClaim["terminalDiagnostic"];
+  },
   now: number,
 ): Promise<void> => storage.transaction(async (transaction) => {
   const stored = await transaction.get(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY);
   const claims = isRecord(stored) ? stored : {};
   for (const occurrenceKey of occurrenceKeys) {
     if (outcome.status === "failed") {
-      claims[occurrenceKey] = { status: "failed", at: now, failureReason: outcome.failureReason } satisfies ModuleAlarmSendClaim;
+      claims[occurrenceKey] = {
+        status: "failed",
+        at: now,
+        failureReason: outcome.failureReason,
+        ...(occurrenceKey === occurrenceKeys[0] && outcome.terminalDiagnostic !== undefined
+          ? { terminalDiagnostic: outcome.terminalDiagnostic }
+          : {}),
+      } satisfies ModuleAlarmSendClaim;
       continue;
     }
     const current = claims[occurrenceKey];
@@ -130,6 +145,21 @@ export const finishModuleAlarmSendClaims = async (
       claims[occurrenceKey] = { status: "sent", at: now } satisfies ModuleAlarmSendClaim;
     }
   }
+  await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
+});
+
+/** Clears a terminal diagnostic marker after its idempotent event-log write succeeds. */
+export const clearModuleAlarmSendTerminalDiagnostic = async (
+  storage: ClaimStorage,
+  occurrenceKey: string,
+): Promise<void> => storage.transaction(async (transaction) => {
+  const stored = await transaction.get(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY);
+  const claims = isRecord(stored) ? stored : {};
+  const current = claims[occurrenceKey];
+  if (!isRecord(current) || current.status !== "failed" || !Object.hasOwn(current, "terminalDiagnostic")) return;
+  const updated = { ...current };
+  Reflect.deleteProperty(updated, "terminalDiagnostic");
+  claims[occurrenceKey] = updated;
   await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
 });
 
@@ -150,6 +180,15 @@ export const readModuleAlarmSendClaim = async (
     ...(typeof claim.giveUpAt === "number" ? { giveUpAt: claim.giveUpAt } : {}),
     ...(typeof claim.retryFailureLogged === "boolean" ? { retryFailureLogged: claim.retryFailureLogged } : {}),
     ...(typeof claim.failureReason === "string" ? { failureReason: claim.failureReason } : {}),
+    ...(isRecord(claim.terminalDiagnostic) && typeof claim.terminalDiagnostic.triggerId === "string" &&
+        isRecord(claim.terminalDiagnostic.detail)
+      ? {
+        terminalDiagnostic: {
+          triggerId: claim.terminalDiagnostic.triggerId,
+          detail: claim.terminalDiagnostic.detail,
+        },
+      }
+      : {}),
     ...(typeof claim.welcomeClaimId === "string" ? { welcomeClaimId: claim.welcomeClaimId } : {}),
     ...(typeof claim.welcomeOperationId === "string" ? { welcomeOperationId: claim.welcomeOperationId } : {}),
   };

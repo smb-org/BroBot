@@ -26,6 +26,7 @@ const welcomePayload = (): RaidAlarmPayload => ({
 const makeAlarmContext = async (payloads: Readonly<Record<string, RaidAlarmPayload>>, overrides: {
   streamState?: "online" | "offline" | "unknown";
   sendShoutout?: ModuleAlarmContext["sendShoutout"];
+  recoverShoutoutDiagnostic?: ModuleAlarmContext["recoverShoutoutDiagnostic"];
   schedule?: ModuleAlarmContext["schedule"];
   values?: Map<string, unknown>;
 } = {}) => {
@@ -60,6 +61,7 @@ const makeAlarmContext = async (payloads: Readonly<Record<string, RaidAlarmPaylo
       reason: null,
       detail: { from: "kanal-a", to: TARGET_ID },
     }),
+    recoverShoutoutDiagnostic: overrides.recoverShoutoutDiagnostic,
     writeDiagnostics: vi.fn((triggerId: string, entries: readonly unknown[]) => {
       diagnostics.push({ triggerId, entries });
       return Promise.resolve();
@@ -207,6 +209,25 @@ describe("Raid action alarm", () => {
         triggerId: TRIGGER_ID,
         entries: [{ code: "raid.delayed_skipped", detail: { action: "welcome", reason: "stream_offline" } }],
       }));
+    } finally {
+      database.close();
+    }
+  });
+
+  it("recovers an owed shoutout diagnostic before offline cleanup", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:shoutout:retry`;
+    const recoverShoutoutDiagnostic = vi.fn().mockResolvedValue(true);
+    const { context, database, diagnostics, values } = await makeAlarmContext(
+      { [alarmKey]: shoutoutPayload(true) },
+      { streamState: "offline", recoverShoutoutDiagnostic },
+    );
+    try {
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(recoverShoutoutDiagnostic).toHaveBeenCalledWith(alarmKey);
+      expect(context.sendShoutout).not.toHaveBeenCalled();
+      expect(diagnostics).toEqual([]);
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
     } finally {
       database.close();
     }

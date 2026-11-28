@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   claimModuleAlarmSend,
+  clearModuleAlarmSendTerminalDiagnostic,
   finishModuleAlarmSend,
+  finishModuleAlarmSendClaims,
   markModuleAlarmSendRateLimited,
   readModuleAlarmSendClaim,
   type ClaimStorage,
@@ -91,6 +93,39 @@ describe("module alarm send claims", () => {
       retryFailureLogged: true,
       failureReason: "app_token_unavailable",
     });
+  });
+
+  it("stores and clears an idempotent terminal diagnostic with failed shoutout claims", async () => {
+    const storage = storageFor();
+    const occurrenceKey = "raid:shoutout:raid-a";
+    const terminalDiagnostic = {
+      triggerId: "raid-trigger-a",
+      detail: { cause: "app_token_unavailable", from: "channel-a", to: "source-a", retried: true },
+    };
+
+    await finishModuleAlarmSendClaims(storage, [occurrenceKey, `${occurrenceKey}:retry`], {
+      status: "failed",
+      failureReason: "app_token_unavailable",
+      terminalDiagnostic,
+    }, 10_000);
+
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+      terminalDiagnostic,
+    });
+    expect(await readModuleAlarmSendClaim(storage, `${occurrenceKey}:retry`)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+    });
+
+    await clearModuleAlarmSendTerminalDiagnostic(storage, occurrenceKey);
+
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+    });
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).not.toHaveProperty("terminalDiagnostic");
   });
 
   it("claims eight direct replies without spending the automated allowance and never reclaims them", async () => {

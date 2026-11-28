@@ -167,6 +167,12 @@ export const handleRaidAlarm = async (
   const payload = readRaidAlarmPayload(await context.storage.get(storageKey));
   if (payload === null) return;
 
+  if (payload.action.kind === "shoutout" && context.recoverShoutoutDiagnostic !== undefined &&
+      await context.recoverShoutoutDiagnostic(alarmKey)) {
+    await context.storage.delete(storageKey);
+    return;
+  }
+
   // Keep the payload intact if either live-state read fails. The host alarm
   // runner can then retry the job without losing an action that never ran.
   const actionName = payload.action.kind === "chat" ? "welcome" : "shoutout";
