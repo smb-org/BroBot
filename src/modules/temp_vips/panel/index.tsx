@@ -29,7 +29,7 @@ type PanelLabels = typeof tempVipsPanelTexts["en"];
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
 const isSuccess = (result: ModuleTempVipResult): boolean =>
-  ["granted", "extended", "imported", "ended", "released", "classified", "observed_added", "already_tracked"].includes(result.status);
+  ["granted", "extended", "replaced", "imported", "ended", "released", "classified", "observed_added", "already_tracked"].includes(result.status);
 
 const formatExpiry = (value: string, now: number, timeZone: string, language: "de" | "en") => {
   const expiry = Date.parse(value);
@@ -64,6 +64,8 @@ const normalizeSettings = (settings: TempVipsSettings | undefined): TempVipsSett
   defaultDurationDays: 7,
   maximumDurationDays: 90,
   announceExpiry: false,
+  regrantMode: "add",
+  maximumConcurrent: null,
 };
 
 export default function TempVipsPanel({ channelId, language = "de", canOperate = true }: ModulePanelProperties): ReactElement {

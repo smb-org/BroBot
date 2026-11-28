@@ -81,7 +81,7 @@ export const tempVipsModule: BotModule<typeof tempVipsSettingsSchema> = {
       );
       const timeZone = formData.get("timeZone");
       const displayTimeZone = typeof timeZone === "string" && timeZone.length > 0 ? timeZone : "UTC";
-      const success = result.status === "granted" || result.status === "extended";
+      const success = result.status === "granted" || result.status === "extended" || result.status === "replaced";
       return {
         tone: result.status === "queued" || result.status === "busy" ? "info" : success ? "success" : "error",
         message: {

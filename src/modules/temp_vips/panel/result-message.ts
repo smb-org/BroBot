@@ -52,8 +52,11 @@ export const formatTempVipResult = (
   timeZone: string,
 ): string => {
   const expiry = result.expiresAt ?? result.row?.expiresAt;
-  if (result.status === "granted" || result.status === "imported" || result.status === "extended") {
+  if (result.status === "granted" || result.status === "imported" || result.status === "extended" || result.status === "replaced") {
     const date = typeof expiry === "string" ? expiryText(expiry, language, timeZone) : null;
+    if (result.status === "replaced") return date === null
+      ? language === "de" ? "VIP-Zeit wurde ersetzt." : "VIP time was replaced."
+      : language === "de" ? `VIP-Zeit wurde ersetzt · neues Ende ${date}.` : `VIP time replaced · new end ${date}.`;
     if (result.status === "extended") return date === null
       ? language === "de" ? "VIP-Zeit wurde verlängert." : "VIP time was extended."
       : language === "de" ? `VIP-Zeit wurde verlängert · neues Ende ${date}.` : `VIP time extended · new end ${date}.`;
@@ -76,6 +79,12 @@ export const formatTempVipResult = (
     return language === "de"
       ? `Die Höchstdauer würde überschritten. Es sind noch ${allowed} möglich; wähle eine kürzere Dauer.`
       : `This would exceed the maximum duration. ${allowed} remain; choose a shorter duration.`;
+  }
+  if (result.status === "limit_reached") {
+    const maximum = String(result.limit ?? 1);
+    return language === "de"
+      ? `Gerade sind schon ${maximum} temporäre VIPs vergeben. Versuch es später noch einmal.`
+      : `There are already ${maximum} temporary VIPs. Please try again later.`;
   }
   if (result.status === "not_managed") return language === "de"
     ? "Der verwaltete Eintrag ist nicht mehr vorhanden. Aktualisiere die VIP-Liste und prüfe das Konto erneut."
