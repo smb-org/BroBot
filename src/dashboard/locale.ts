@@ -3782,6 +3782,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "text_commands.variable_update_failed": (detail) => eventTextWithName(detail, "Kanalvariable nicht geändert", (name) => `Befehl !${name} konnte die Kanalvariable nicht ändern`),
     "temp_vips.granted": (detail) => `Zeit-VIP für ${detailText(detail, "login", "Nutzer")} vergeben`,
     "temp_vips.extended": (detail) => `Zeit-VIP für ${detailText(detail, "login", "Nutzer")} verlängert`,
+    "temp_vips.replaced": (detail) => `VIP-Zeit für ${detailText(detail, "login", "Nutzer")} ersetzt`,
     "temp_vips.imported": (detail) => `Vorhandenes VIP für ${detailText(detail, "login", "Nutzer")} übernommen`,
     "temp_vips.ended": (detail) => {
       const reason = detail.reason === "ended_early" ? "vorzeitig beendet"
@@ -3926,6 +3927,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "text_commands.variable_update_failed": (detail) => eventTextWithName(detail, "Channel variable not changed", (name) => `Command !${name} could not change the channel variable`),
     "temp_vips.granted": (detail) => `Temporary VIP granted to ${detailText(detail, "login", "user")}`,
     "temp_vips.extended": (detail) => `Temporary VIP extended for ${detailText(detail, "login", "user")}`,
+    "temp_vips.replaced": (detail) => `Temporary VIP time replaced for ${detailText(detail, "login", "user")}`,
     "temp_vips.imported": (detail) => `Existing VIP adopted for ${detailText(detail, "login", "user")}`,
     "temp_vips.ended": (detail) => {
       const reason = detail.reason === "ended_early" ? "ended early"
@@ -4062,6 +4064,7 @@ export const eventToneEntries: Record<EventCode, EventToneEntry> = {
   "discord.token_lock_set": { family: "operations", tier: "outlined", word: { de: "Fehler", en: "Error" }, numberKey: null, tone: "error" },
   "temp_vips.granted": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.extended": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
+  "temp_vips.replaced": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.imported": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.ended": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.released": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "warning" },

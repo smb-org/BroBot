@@ -1582,6 +1582,14 @@ Trefferquote und die Rangliste für Ergebnisanzeige und Statistiken erhalten.
 Phasen-, Lösungs- und Ergebnisereignisse werden über Quiz-Realtime-Nachrichten
 für das spätere Overlay-Modul veröffentlicht.
 
+## Temporäre VIPs (`temp_vips`)
+
+`!vip` vergibt ein zeitlich begrenztes VIP; erneute Vergaben addieren die Dauer
+standardmäßig zur Restzeit und können alternativ die Restzeit ersetzen. Eine
+optionale Obergrenze zählt aktive und bereits angenommene, noch nicht von Twitch
+bestätigte Vergaben gemeinsam. Ist „Ablauf im Chat melden“ aktiv, kündigt der Bot
+das Entfernen nach Ablauf einmalig an; verspätete Meldungen werden verworfen.
+
 ## Song-Wünsche (`song_requests`)
 
 Song-Wünsche aus `!sr` verwenden das zentrale Spotify-Suchadapter und werden
