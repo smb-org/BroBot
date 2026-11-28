@@ -501,6 +501,9 @@ const expectedModuleSettings = {
   raid: {
     shoutoutEnabled: true,
     shoutoutThreshold: 3,
+    actionOrder: "shoutout_first",
+    firstActionDelaySeconds: 0,
+    secondActionDelaySeconds: 0,
     textThreshold: 3,
     textLong: "Willkommen {channel}! Danke für den Raid mit {viewers} Zuschauern — schaut gerne vorbei!",
     textLongTarget: "channel_default",

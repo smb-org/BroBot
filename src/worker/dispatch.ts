@@ -50,6 +50,7 @@ import { pointsSettingsReadSchema } from "../modules/points/contracts";
 import { appendPointWelcome, type PendingPointWelcome } from "./point-welcome";
 import { fetchTwitchUsersById } from "./twitch/user-resolution";
 import { createModuleActionExecutionContext } from "./module-action-context";
+import { RAID_ACTION_ALARM_HANDLER, RAID_SHOUTOUT_RETRY_DELAY_MS, type RaidAlarmPayload } from "../modules/raid/alarm-contract";
 
 export interface DispatchEnvironment {
   DB: D1Database;
@@ -444,6 +445,36 @@ const commandRouteMatchesModule = (
     configured.some((name) => name.toLowerCase() === commandName);
 };
 
+const scheduleRaidShoutoutRetry = async (
+  environment: DispatchEnvironment,
+  channelId: string,
+  triggerId: string | undefined,
+  targetChannelId: string,
+  targetLogin: string | undefined,
+): Promise<boolean> => {
+  if (environment.CHANNEL === undefined || triggerId === undefined || triggerId.trim().length === 0) return false;
+  const alarmKey = `raid:${triggerId}:shoutout:retry`;
+  const action: Extract<ModuleAction, { kind: "shoutout" }> = targetLogin === undefined
+    ? { kind: "shoutout", targetChannelId }
+    : { kind: "shoutout", targetChannelId, targetLogin };
+  const payload: RaidAlarmPayload = { triggerId, action, retried: true };
+  const object = environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId));
+  try {
+    await object.writeModuleStorageValue("raid", `action:${alarmKey}`, payload);
+    await object.scheduleModuleAlarm(
+      "raid",
+      RAID_ACTION_ALARM_HANDLER,
+      alarmKey,
+      Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS,
+      undefined,
+      null,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 // The `ursache`/`typ`/`meldung` detail keys below stay: they land in
 // event_log.detail_json (a wire/stored shape), and this file lives outside
 // `src/modules`, so the frozen detailKeys() test in
@@ -691,9 +722,19 @@ const runActions = async (
         }
         const result = await sendShoutout(environment, channelId, targetChannelId, fetcher);
         const successDetail = targetLogin === undefined ? result.detail : { ...result.detail, toLogin: targetLogin };
-        diagnostics.push(result.sent
-          ? { code: "host.shoutout.sent" satisfies EventCode, detail: successDetail }
-          : { code: "host.shoutout.failed" satisfies EventCode, detail: { cause: result.reason, ...result.detail } });
+        if (result.sent) {
+          diagnostics.push({ code: "host.shoutout.sent" satisfies EventCode, detail: successDetail });
+        } else if (module.id === "raid" && result.reason === "rate_limited" && await scheduleRaidShoutoutRetry(
+          environment,
+          channelId,
+          triggerId,
+          targetChannelId,
+          targetLogin,
+        )) {
+          continue;
+        } else {
+          diagnostics.push({ code: "host.shoutout.failed" satisfies EventCode, detail: { cause: result.reason, ...result.detail } });
+        }
         continue;
       }
       if (action.kind === "clip") {
@@ -1462,6 +1503,19 @@ export const dispatchEventSubNotification = async (
             DB: environment.DB,
             environment: environment as unknown as Env,
             channelId: event.channelId,
+            resolveDefaultChatTarget: () => readChannelDefaultChatTarget(environment.DB, event.channelId),
+            ...(moduleChannelNamespace === undefined ? {} : {
+              storage: {
+                get: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .readModuleStorageValue(module.id, key),
+                put: async (key: string, value: unknown) => {
+                  await moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                    .writeModuleStorageValue(module.id, key, value);
+                },
+                delete: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .deleteModuleStorageValue(module.id, key),
+              },
+            }),
             markReconcileNeeded: async (jobId) => environment.CHANNEL === undefined
               ? true
               : await environment.CHANNEL.get(environment.CHANNEL.idFromName(event.channelId))
@@ -1604,6 +1658,18 @@ export const dispatchEventSubNotification = async (
           };
         const moduleExecutionContextFor = (moduleId: string): ModuleExecutionContext => ({
           ...moduleExecutionContext,
+          ...(moduleChannelNamespace === undefined ? {} : {
+            storage: {
+              get: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                .readModuleStorageValue(moduleId, key),
+              put: async (key: string, value: unknown) => {
+                await moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .writeModuleStorageValue(moduleId, key, value);
+              },
+              delete: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                .deleteModuleStorageValue(moduleId, key),
+            },
+          }),
           points: modulePoints(environment.CHANNEL, event.channelId, moduleId),
           ballots: moduleBallots(environment.CHANNEL, event.channelId, moduleId),
           tempVips: moduleTempVips(environment.CHANNEL, event.channelId),

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { raidModule, processRaid } from "../../src/modules/raid";
 import { raidSettingsSchema } from "../../src/modules/raid/contracts";
@@ -37,6 +37,9 @@ describe("Raid module", () => {
     })).toEqual({
       shoutoutEnabled: true,
       shoutoutThreshold: 3,
+      actionOrder: "shoutout_first",
+      firstActionDelaySeconds: 0,
+      secondActionDelaySeconds: 0,
       textThreshold: 3,
       textLong: "full",
       textLongTarget: "channel_default",
@@ -63,6 +66,110 @@ describe("Raid module", () => {
       { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
       { kind: "chat", text: "Willkommen quelle mit 8 Zuschauern!", target: "source_only" },
     ]);
+  });
+
+  it("keeps zero-delay actions immediate in either configured order", async () => {
+    const settings = {
+      ...raidModule.defaultSettings,
+      textLong: "Danke {channel}!",
+      textLongTarget: "source_only" as const,
+      actionOrder: "welcome_first" as const,
+      firstActionDelaySeconds: 0,
+      secondActionDelaySeconds: 0,
+    };
+
+    expect(processRaid(event(incomingRaid(8), settings)).actions).toEqual([
+      { kind: "chat", text: "Danke quelle!", target: "source_only" },
+      { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
+    ]);
+    expect(processRaid(event(incomingRaid(8), {
+      ...settings,
+      actionOrder: "shoutout_first",
+    })).actions).toEqual([
+      { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
+      { kind: "chat", text: "Danke quelle!", target: "source_only" },
+    ]);
+
+    const scheduleAlarm = vi.fn().mockResolvedValue(undefined);
+    const scheduled = await processRaid(event(incomingRaid(8), settings), undefined, {
+      storage: { put: vi.fn().mockResolvedValue(undefined) },
+      scheduleAlarm,
+    });
+    expect(scheduled.actions).toHaveLength(2);
+    expect(scheduleAlarm).not.toHaveBeenCalled();
+  });
+
+  it("schedules delayed actions in order from the raid time and stores their rendered data", async () => {
+    const storage = { put: vi.fn<(key: string, payload: unknown) => Promise<void>>().mockResolvedValue(undefined) };
+    const scheduleAlarm = vi.fn().mockResolvedValue(undefined);
+    const eventTime = Date.parse("2026-09-20T10:00:00.000Z");
+    const settings = {
+      ...raidModule.defaultSettings,
+      actionOrder: "welcome_first" as const,
+      firstActionDelaySeconds: 12,
+      secondActionDelaySeconds: 25,
+      textLong: "Welcome {channel}: {viewers}",
+      textLongTarget: "all_chats" as const,
+    };
+
+    const result = await processRaid({ ...event(incomingRaid(8), settings), receivedAt: new Date(eventTime).toISOString() }, undefined, {
+      storage,
+      scheduleAlarm,
+    });
+
+    expect(result.actions).toEqual([]);
+    expect(scheduleAlarm.mock.calls).toEqual([
+      ["actions", "raid:trigger-raid:welcome", eventTime + 12_000, undefined, null],
+      ["actions", "raid:trigger-raid:shoutout", eventTime + 37_000, undefined, null],
+    ]);
+    expect(storage.put.mock.calls).toEqual([
+      ["action:raid:trigger-raid:welcome", expect.objectContaining({
+        triggerId: "trigger-raid",
+        action: { kind: "chat", text: "Welcome quelle: 8", target: "all_chats" },
+        retried: false,
+      })],
+      ["action:raid:trigger-raid:shoutout", expect.objectContaining({
+        triggerId: "trigger-raid",
+        action: { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
+        retried: false,
+      })],
+    ]);
+
+    const shoutoutFirstSchedule = vi.fn().mockResolvedValue(undefined);
+    await processRaid({ ...event(incomingRaid(8), { ...settings, actionOrder: "shoutout_first" }), receivedAt: new Date(eventTime).toISOString() }, undefined, {
+      storage: { put: vi.fn().mockResolvedValue(undefined) },
+      scheduleAlarm: shoutoutFirstSchedule,
+    });
+    expect(shoutoutFirstSchedule.mock.calls).toEqual([
+      ["actions", "raid:trigger-raid:shoutout", eventTime + 12_000, undefined, null],
+      ["actions", "raid:trigger-raid:welcome", eventTime + 37_000, undefined, null],
+    ]);
+  });
+
+  it("keeps the welcome action and suppression diagnostic when the shoutout is not eligible", async () => {
+    const scheduleAlarm = vi.fn().mockResolvedValue(undefined);
+    const storage = { put: vi.fn().mockResolvedValue(undefined) };
+    const result = await processRaid(event(incomingRaid(2), {
+      ...raidModule.defaultSettings,
+      firstActionDelaySeconds: 3,
+      secondActionDelaySeconds: 10,
+      textShort: "Danke {channel} für {viewers}!",
+    }), undefined, {
+      storage,
+      scheduleAlarm,
+      resolveDefaultChatTarget: () => Promise.resolve("where_asked"),
+    });
+
+    expect(result.diagnostics).toContainEqual({
+      code: "shoutout.suppressed",
+      detail: { reason: "below_threshold", viewers: 2, threshold: 3 },
+    });
+    expect(scheduleAlarm.mock.calls).toEqual([
+      ["actions", "raid:trigger-raid:welcome", Date.parse("2026-09-20T10:00:00.000Z") + 3_000, undefined, null],
+    ]);
+    expect(storage.put).toHaveBeenCalledWith("action:raid:trigger-raid:welcome", expect.objectContaining({
+      action: { kind: "chat", text: "Danke quelle für 2!", target: "where_asked" },
+    }));
   });
 
   it("leaves inherited raid chat destinations unset for the host to resolve", () => {

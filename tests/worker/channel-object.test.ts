@@ -1,5 +1,9 @@
 import { env } from "cloudflare:workers";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { raidModule } from "../../src/modules/raid";
+import { RAID_ACTION_ALARM_HANDLER, type RaidAlarmPayload } from "../../src/modules/raid/alarm-contract";
+import { encryptJson, parseKeyRing } from "../../src/worker/auth/crypto";
+import { upsertBotIdentity } from "../../src/worker/db/bot-identity";
 
 const mocks = vi.hoisted(() => ({
   processAdPrewarning: vi.fn().mockResolvedValue(undefined),
@@ -1040,6 +1044,153 @@ describe("ChannelObject realtime path", () => {
     expect(alarmTable["module:song_requests:submit:retry_wait"]?.nextAttemptAt).toBe(now + 5_000);
     expect(errorLog).not.toHaveBeenCalled();
     expect(handler).toHaveBeenCalledOnce();
+  });
+
+  describe("scheduled raid actions", () => {
+    const database = (env as unknown as { DB: D1Database }).DB;
+
+    beforeAll(async () => {
+      // The channel-points describe above migrates the same shared database.
+      const migrated = await database.prepare("SELECT name FROM sqlite_master WHERE name = 'channel_modules'").first();
+      if (migrated !== null) return;
+      for (const path of Object.keys(migrationSources).sort((left, right) => left.localeCompare(right))) {
+        for (const statement of migrationStatements(migrationSources[path] ?? "")) await database.prepare(statement).run();
+      }
+    });
+
+    it("sends at each deadline, retries a 429 once, drops a second 429, and skips offline work", async () => {
+      vi.useFakeTimers();
+      const start = Date.parse("2026-11-20T12:00:00.000Z");
+      vi.setSystemTime(start);
+      const channelId = "raid_alarm_worker";
+      const triggerId = "raid-worker-trigger";
+      const tokenKeys = JSON.stringify({
+        active: { id: "raid-test-key", key: Buffer.from(new Uint8Array(32).fill(29)).toString("base64url") },
+        retired: [],
+      });
+      try {
+        await database.prepare(
+          `INSERT INTO channels (channel_id, login, display_name, created_at, updated_at)
+           VALUES (?, ?, ?, '2026-09-18T00:00:00.000Z', '2026-09-18T00:00:00.000Z')`,
+        ).bind(channelId, channelId, channelId).run();
+        await database.prepare(
+          "INSERT INTO channel_modules (channel_id, module_id, enabled, settings) VALUES (?, 'raid', 1, ?)",
+        ).bind(channelId, JSON.stringify(raidModule.defaultSettings)).run();
+        await database.prepare(
+          "INSERT INTO channel_stream_state (channel_id, state, changed_at, source) VALUES (?, 'online', ?, 'eventsub')",
+        ).bind(channelId, new Date(start).toISOString()).run();
+        await upsertBotIdentity(database, {
+          id: 1,
+          userId: "fictional_brobot",
+          login: "brobot",
+          scopesJson: "[]",
+          accessTokenCiphertext: await encryptJson({ token: "fictional_bot_token" }, parseKeyRing(tokenKeys)),
+          refreshTokenCiphertext: "fictional_refresh_ciphertext",
+          expiresAt: new Date(start + 86_400_000).toISOString(),
+          createdAt: new Date(start).toISOString(),
+          updatedAt: new Date(start).toISOString(),
+        });
+
+        const rateLimitBody = {
+          error: "Too Many Requests",
+          status: 429,
+          message: "Shoutout cooldown active",
+        };
+        mocks.getAppAccessToken.mockResolvedValue("fictional_app_token");
+        mocks.helixRequest
+          .mockResolvedValueOnce({ ok: true, status: 200, data: { data: [{ is_sent: true }] } })
+          .mockResolvedValueOnce({ ok: false, status: 429, reason: "rate_limited", message: "Shoutout cooldown active", body: rateLimitBody })
+          .mockResolvedValueOnce({ ok: true, status: 204, data: {} })
+          .mockResolvedValueOnce({ ok: false, status: 429, reason: "rate_limited", message: "Shoutout cooldown active", body: rateLimitBody })
+          .mockResolvedValueOnce({ ok: false, status: 429, reason: "rate_limited", message: "Shoutout cooldown active", body: rateLimitBody });
+
+        const object = objectFor([], database, new Map(), channelId);
+        (object as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
+
+        const welcomeKey = `raid:${triggerId}:welcome`;
+        const shoutoutKey = `raid:${triggerId}:shoutout`;
+        const scheduleAction = async (alarmKey: string, payload: RaidAlarmPayload, deadline: number): Promise<void> => {
+          await object.writeModuleStorageValue("raid", `action:${alarmKey}`, payload);
+          await object.scheduleModuleAlarm("raid", RAID_ACTION_ALARM_HANDLER, alarmKey, deadline);
+        };
+        const welcomePayload: RaidAlarmPayload = {
+          triggerId,
+          action: { kind: "chat", text: "Welcome kind_raider!", target: "where_asked" },
+          retried: false,
+        };
+        const shoutoutPayload: RaidAlarmPayload = {
+          triggerId,
+          action: { kind: "shoutout", targetChannelId: "source-4", targetLogin: "kind_raider" },
+          retried: false,
+        };
+        await scheduleAction(welcomeKey, welcomePayload, start + 10_000);
+        await scheduleAction(shoutoutKey, shoutoutPayload, start + 20_000);
+
+        await object.alarm();
+        expect(mocks.helixRequest).not.toHaveBeenCalled();
+        vi.setSystemTime(start + 10_000);
+        await object.alarm();
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(1);
+        expect(mocks.helixRequest.mock.calls[0]?.[0]).toMatchObject({
+          body: { message: "Welcome kind_raider!", for_source_only: true },
+        });
+        vi.setSystemTime(start + 20_000);
+        await object.alarm();
+        const retryKey = `${shoutoutKey}:retry`;
+        const alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
+        expect(alarmTableAfter429[`module:raid:${retryKey}`]?.deadline).toBe(start + 140_000);
+
+        vi.setSystemTime(start + 140_000);
+        await object.alarm();
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(3);
+        const retryPayload: RaidAlarmPayload = { ...shoutoutPayload, retried: true };
+        await object.writeModuleStorageValue("raid", `action:${retryKey}`, retryPayload);
+        await object.runModuleAlarm("raid", RAID_ACTION_ALARM_HANDLER, retryKey);
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(3);
+
+        const droppedTriggerId = "raid-worker-drop";
+        const droppedKey = `raid:${droppedTriggerId}:shoutout`;
+        await scheduleAction(droppedKey, {
+          triggerId: droppedTriggerId,
+          action: { kind: "shoutout", targetChannelId: "source-5", targetLogin: "fern_fable" },
+          retried: false,
+        }, start + 200_000);
+        vi.setSystemTime(start + 200_000);
+        await object.alarm();
+        vi.setSystemTime(start + 320_000);
+        await object.alarm();
+        const failedRetry = await database.prepare(
+          "SELECT detail_json FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed'",
+        ).bind(channelId, droppedTriggerId).first<{ detail_json: string }>();
+        expect(JSON.parse(failedRetry?.detail_json ?? "{}")).toMatchObject({ cause: "rate_limited", retried: true });
+        const alarmTableAfterDrop = storageOf(object).values.get("channel:alarm_schedule") as Record<string, unknown> | undefined;
+        expect(alarmTableAfterDrop?.[`module:raid:${droppedKey}:retry`]).toBeUndefined();
+
+        const offlineTriggerId = "raid-worker-offline";
+        const offlineKey = `raid:${offlineTriggerId}:welcome`;
+        await scheduleAction(offlineKey, {
+          triggerId: offlineTriggerId,
+          action: { kind: "chat", text: "Welcome fern_fable!", target: "all_chats" },
+          retried: false,
+        }, start + 400_000);
+        await database.prepare("UPDATE channel_stream_state SET state = 'offline' WHERE channel_id = ?")
+          .bind(channelId).run();
+        vi.setSystemTime(start + 400_000);
+        await object.alarm();
+        const skipped = await database.prepare(
+          "SELECT detail_json FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'raid.delayed_skipped'",
+        ).bind(channelId, offlineTriggerId).first<{ detail_json: string }>();
+        expect(JSON.parse(skipped?.detail_json ?? "{}")).toMatchObject({ action: "welcome", reason: "stream_offline" });
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(5);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   const adSchedule = (nextAdAt: string | null): AdsSchedule => ({

@@ -7,6 +7,9 @@ import { isMessageEnabled } from "../../../contracts/message-enabled";
 const raidSettingsObjectSchema = z.object({
   shoutoutEnabled: z.boolean().default(true),
   shoutoutThreshold: z.number().int().min(0).max(100000).default(3),
+  actionOrder: z.enum(["shoutout_first", "welcome_first"]).default("shoutout_first"),
+  firstActionDelaySeconds: z.number().int().min(0).max(300).default(0),
+  secondActionDelaySeconds: z.number().int().min(0).max(300).default(0),
   textThreshold: z.number().int().min(0).max(100000).default(3),
   textLong: z.string().trim().refine((text) => templateTextLength(text) <= 500),
   textLongEnabled: z.boolean().optional(),
@@ -27,9 +30,12 @@ const validateRaidMessages = (settings: z.output<typeof raidSettingsObjectSchema
 export const raidSettingsReadSchema = raidSettingsObjectSchema;
 export const raidSettingsSchema = raidSettingsObjectSchema.superRefine(validateRaidMessages);
 
-export type RaidSettings = Omit<z.output<typeof raidSettingsSchema>, "textLongTarget" | "textShortTarget"> & {
+export type RaidSettings = Omit<z.output<typeof raidSettingsSchema>, "textLongTarget" | "textShortTarget" | "actionOrder" | "firstActionDelaySeconds" | "secondActionDelaySeconds"> & {
   textLongTarget?: "all_chats" | "source_only" | "channel_default";
   textShortTarget?: "all_chats" | "source_only" | "channel_default";
+  actionOrder?: "shoutout_first" | "welcome_first";
+  firstActionDelaySeconds?: number;
+  secondActionDelaySeconds?: number;
 };
 
 const RAID_VARIABLES = {

@@ -61,6 +61,7 @@ const catalog: LocaleCatalog<SettingsEditorCatalog> = {
         ? `Ungültige Variablenparameter: ${warning.invalidVariables.join(", ")}`
         : `Vorlage kann ${String(warning.worstCaseLength)} Zeichen lang sein.`,
     sections: { messages: "Nachrichten", shoutout: "Shoutout & Dankestext" },
+    notes: { cooldownHint: "Twitch erlaubt einen Shoutout alle 2 Minuten und pro Kanal einmal pro Stunde. Blockierte Shoutouts versucht BroBot nach 2 Minuten einmal erneut." },
     fields: {
       textThreshold: { label: "Text-Schwelle", hint: "Ab dieser Zahl wird der volle Text gesendet, darunter der kurze.", unit: "Zuschauer" },
       textLong: {
@@ -77,6 +78,9 @@ const catalog: LocaleCatalog<SettingsEditorCatalog> = {
       textShortTarget: { label: "Ziel für kurzen Dankestext", hint: "Wirkt nur während eines Shared Chats.", options: { all_chats: { label: "Alle Chats" }, source_only: { label: "Nur unser Chat" }, channel_default: { label: "Kanaleinstellung verwenden" } } },
       shoutoutEnabled: { label: "Shoutout automatisch senden", hint: "Der Bot schickt nach einem Raid einen Shoutout, damit andere den Kanal entdecken.", description: "Der Bot schickt nach einem Raid einen Shoutout, damit andere den Kanal entdecken." },
       shoutoutThreshold: { label: "Shoutout-Schwelle", hint: "Ab dieser Zahl sendet der Bot den Shoutout.", unit: "Zuschauer", disabledReason: "Shoutout ist ausgeschaltet." },
+      actionOrder: { label: "Reihenfolge", hint: "Bestimmt, ob der Shoutout oder der Willkommensgruß zuerst kommt.", options: { shoutout_first: { label: "Shoutout zuerst" }, welcome_first: { label: "Willkommensgruß zuerst" } } },
+      firstActionDelaySeconds: { label: "Wartezeit vor der ersten Aktion", hint: "0 Sekunden sendet die erste Aktion sofort.", unit: "Sekunden" },
+      secondActionDelaySeconds: { label: "Abstand vor der zweiten Aktion", hint: "Wird nach der ersten Aktion gewartet.", unit: "Sekunden" },
     },
   },
   en: {
@@ -103,6 +107,7 @@ const catalog: LocaleCatalog<SettingsEditorCatalog> = {
         ? `Invalid variable parameters: ${warning.invalidVariables.join(", ")}`
         : `Template can be ${String(warning.worstCaseLength)} characters long.`,
     sections: { messages: "Messages", shoutout: "Shoutout & thank-you text" },
+    notes: { cooldownHint: "Twitch allows one shoutout every 2 minutes and once per hour per channel. BroBot retries a blocked shoutout once after 2 minutes." },
     fields: {
       textThreshold: { label: "Text threshold", hint: "At this number the full text is sent; smaller raids use the short one.", unit: "viewers" },
       textLong: {
@@ -119,6 +124,9 @@ const catalog: LocaleCatalog<SettingsEditorCatalog> = {
       textShortTarget: { label: "Short thank-you target", hint: "Only affects output during Shared Chat.", options: { all_chats: { label: "All chats" }, source_only: { label: "Only our chat" }, channel_default: { label: "Use channel default" } } },
       shoutoutEnabled: { label: "Send automatic shoutouts", hint: "After a raid, the bot sends a shoutout so viewers can discover that channel.", description: "After a raid, the bot sends a shoutout so viewers can discover that channel." },
       shoutoutThreshold: { label: "Shoutout threshold", hint: "The bot sends the shoutout at or above this number.", unit: "viewers", disabledReason: "Shoutouts are turned off." },
+      actionOrder: { label: "Action order", hint: "Choose whether the shoutout or welcome comes first.", options: { shoutout_first: { label: "Shoutout first" }, welcome_first: { label: "Welcome first" } } },
+      firstActionDelaySeconds: { label: "Delay before first action", hint: "0 seconds sends the first action immediately.", unit: "seconds" },
+      secondActionDelaySeconds: { label: "Gap before second action", hint: "Waits after the first action.", unit: "seconds" },
     },
   },
 };

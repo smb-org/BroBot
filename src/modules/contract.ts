@@ -465,7 +465,7 @@ type ModuleDiagnosticDetailKey =
   | "currentTier" | "missing"
   | "duration" | "endsAt" | "gifter" | "kind" | "lastAdBreakAt" | "message"
   | "messageId" | "moderator" | "moduleId" | "name" | "outcome" | "person" | "alias"
-  | "reason" | "recipient" | "remainingSeconds" | "requiredTier" | "response" | "granted" | "removed" | "failed" | "skipped"
+  | "reason" | "recipient" | "remainingSeconds" | "requiredTier" | "response" | "granted" | "removed" | "failed" | "skipped" | "retried"
   | "scheduledAt" | "scheduledFor" | "scope" | "seconds" | "source"
   | "sourceChannelId" | "startedAt" | "status" | "streamState" | "target" | "targetChannelId" | "toLogin" | "variable"
   | "text" | "threshold" | "tier" | "triggerLogin" | "twitchMessage" | "type" | "viewers";
@@ -730,6 +730,8 @@ export interface ModuleAlarmPlan {
 
 export interface ModuleExecutionContext {
   DB: D1Database;
+  /** Module-owned durable values shared with that module's registered alarm handlers. */
+  storage?: Pick<ModuleStorageAccess, "get" | "put" | "delete">;
   /** Encrypted module secrets scoped by the host to this event's channel and module. */
   secrets?: ModuleSecretAccess;
   /** Worker environment used for authenticated host integrations. */
@@ -744,6 +746,8 @@ export interface ModuleExecutionContext {
     delivery: "sent" | "rejected" | "ambiguous" | "not_attempted";
     reason: string | null;
   }>;
+  /** Resolves the current channel chat target when an event stores a delayed action. */
+  resolveDefaultChatTarget?: () => Promise<ChatOutputTarget>;
   /** Enqueues one durable, idempotent overlay alert and reports live element presence. */
   overlayAlertQueue?: ModuleOverlayAlertQueueAccess;
   /** Starts a persisted chat_voting ballot through the shared vote owner. */
@@ -914,6 +918,12 @@ export interface ModuleAlarmContext {
   /** Replayable audit writes, scoped by the host to this alarm's channel and module. */
   writeModuleAudit?: WriteModuleAudit;
   DB: D1Database;
+  /** Sends a shoutout through the host-authenticated Helix integration. */
+  sendShoutout?: (targetChannelId: string, idempotencyKey: string) => Promise<{
+    sent: boolean;
+    reason: string | null;
+    detail: Readonly<Record<string, string | number | boolean | null>>;
+  }>;
   /** Worker bindings for modules whose serialized lifecycle calls use Helix. */
   environment?: Env;
   /** Actor-scoped guards for route operations executed inside the alarm lane. */
@@ -983,12 +993,7 @@ export interface ModuleAlarmContext {
   secureRandomInteger: (maximumExclusive: number) => number;
   /** Executes a prepared timeout through the host moderation path for alarm recovery. */
   executeTimeout: (action: Extract<ModuleAction, { kind: "timeout" }>) => Promise<ModuleTimeoutOutcome>;
-  storage: {
-    get(key: string): Promise<unknown>;
-    put(key: string, value: unknown): Promise<void>;
-    delete(key: string): Promise<boolean>;
-    list?(prefix: string, limit: number, startAfter?: string): Promise<ReadonlyMap<string, unknown>>;
-  };
+  storage: ModuleStorageAccess;
   /** Null streamGeneration marks a stream-independent timer alarm; undefined keeps legacy version guards. */
   schedule: (
     key: string,
@@ -1068,6 +1073,13 @@ export interface ModuleAlarmContext {
   streamStartedAt: () => Promise<{ streamId: string | null; startedAt: string | null }>;
   /** Writes diagnostics through the host event-log boundary. */
   writeDiagnostics?: (triggerId: string, diagnostics: readonly ModuleDiagnostic[], now: string) => Promise<unknown>;
+}
+
+interface ModuleStorageAccess {
+  get(key: string): Promise<unknown>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  list?(prefix: string, limit: number, startAfter?: string): Promise<ReadonlyMap<string, unknown>>;
 }
 
 export type ModuleChannelPointsTerminalStatus = "FULFILLED" | "CANCELED";

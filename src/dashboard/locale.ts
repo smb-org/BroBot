@@ -3643,6 +3643,7 @@ export const eventCauseText = (
 const CODES_ALWAYS_FOLDING_CAUSE = new Set<EventCode>([
   "host.announcement.failed",
   "ads.commercial.failed",
+  "raid.delayed_skipped",
   "raid.invalid",
   "ads.prewarning.schedule_error",
   "shoutout.suppressed",
@@ -3689,9 +3690,10 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "host.module.unknown": "Unbekanntes Modul",
     "host.overlay.not_executed": "Overlay nicht ausgeführt",
     "host.shoutout.failed": (detail) => {
-      if (detail.cause === "twitch_user_not_found") return `Shoutout-Ziel ${detailText(detail, "target", "unbekannt")} wurde nicht gefunden`;
       const reason = shoutoutFailureReasonText(detail.cause, "de");
-      return reason === null ? "Shoutout fehlgeschlagen" : `Shoutout fehlgeschlagen: ${reason}`;
+      const prefix = detail.retried === true ? "Shoutout nach erneutem Versuch fehlgeschlagen" : "Shoutout fehlgeschlagen";
+      if (detail.cause === "twitch_user_not_found" && detail.retried !== true) return `Shoutout-Ziel ${detailText(detail, "target", "unbekannt")} wurde nicht gefunden`;
+      return reason === null ? prefix : `${prefix}: ${reason}`;
     },
     "host.shoutout.sent": "Shoutout gesendet",
     "host.timeout.applied": (detail) => `Timeout für ${detailText(detail, "target", "unbekannte ID")} angewendet (${detailNumber(detail, "seconds", "unbekannte Dauer")} s)`,
@@ -3731,6 +3733,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "channel_events.stream.offline": "Stream beendet",
     "raid.outgoing": (detail) => `Ausgehender Raid zu ${detailText(detail, "targetChannelId", "unbekannt")}`,
     "raid.shoutout": (detail) => `Raid über der Schwelle (${detailNumber(detail, "viewers", "unbekannt")} von ${detailNumber(detail, "threshold", "unbekannt")}): Shoutout und Chatzeile`,
+    "raid.delayed_skipped": (detail) => `Raid-${detail.action === "welcome" ? "Willkommensgruß" : "Shoutout"} übersprungen: ${detail.reason === "module_disabled" ? "Modul deaktiviert" : "Stream offline"}`,
     "raid.invalid": (detail) => `Raid verworfen: ${raidInvalidReasonText(detail.reason, "de")}`,
     "votekick.rejected": (detail) => `Votekick abgelehnt: ${votekickRejectionReasonText(detail.reason, "de", detail.minimumRole)}`,
     "shoutout.suppressed": (detail) => detail.reason === ("disabled" satisfies ShoutoutSuppressedReason)
@@ -3833,9 +3836,10 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "host.module.unknown": "Unknown module",
     "host.overlay.not_executed": "Overlay not executed",
     "host.shoutout.failed": (detail) => {
-      if (detail.cause === "twitch_user_not_found") return `Shoutout target ${detailText(detail, "target", "unknown")} was not found`;
       const reason = shoutoutFailureReasonText(detail.cause, "en");
-      return reason === null ? "Shoutout failed" : `Shoutout failed: ${reason}`;
+      const prefix = detail.retried === true ? "Shoutout retry failed" : "Shoutout failed";
+      if (detail.cause === "twitch_user_not_found" && detail.retried !== true) return `Shoutout target ${detailText(detail, "target", "unknown")} was not found`;
+      return reason === null ? prefix : `${prefix}: ${reason}`;
     },
     "host.shoutout.sent": "Shoutout sent",
     "host.timeout.applied": (detail) => `Timeout applied to ${detailText(detail, "target", "unknown ID")} (${detailNumber(detail, "seconds", "unknown duration")} s)`,
@@ -3875,6 +3879,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "channel_events.stream.offline": "Stream ended",
     "raid.outgoing": (detail) => `Outgoing raid to ${detailText(detail, "targetChannelId", "unknown")}`,
     "raid.shoutout": (detail) => `Raid above threshold (${detailNumber(detail, "viewers", "unknown")} of ${detailNumber(detail, "threshold", "unknown")}): shoutout and chat line`,
+    "raid.delayed_skipped": (detail) => `${detail.action === "welcome" ? "Raid welcome" : "Raid shoutout"} skipped: ${detail.reason === "module_disabled" ? "module disabled" : "stream offline"}`,
     "raid.invalid": (detail) => `Raid discarded: ${raidInvalidReasonText(detail.reason, "en")}`,
     "votekick.rejected": (detail) => `Votekick rejected: ${votekickRejectionReasonText(detail.reason, "en", detail.minimumRole)}`,
     "shoutout.suppressed": (detail) => detail.reason === ("disabled" satisfies ShoutoutSuppressedReason)
@@ -4011,6 +4016,7 @@ export const eventToneEntries: Record<EventCode, EventToneEntry> = {
   "channel_events.stream.online": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "raid.outgoing": { family: "raid", tier: "outlined", word: { de: "Raid", en: "Raid" }, numberKey: "viewers", tone: "warning" },
   "raid.shoutout": { family: "raid", tier: "full", word: { de: "Raid", en: "Raid" }, numberKey: "viewers" },
+  "raid.delayed_skipped": { family: "raid", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "raid.invalid": { family: "raid", tier: "outlined", word: { de: "Raid", en: "Raid" }, numberKey: null, tone: "warning" },
   "shoutout.suppressed": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "votekick.rejected": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },

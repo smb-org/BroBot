@@ -227,6 +227,7 @@ import {
 } from "../panel-resources";
 import { createModuleSecretAccess } from "../module-secrets";
 import { sendChatMessage } from "../chat";
+import { sendShoutout } from "../shoutout";
 import { sendModerationBan } from "../moderation";
 import { readChannelStreamState } from "../db/stream-state";
 import { writeChannelTimelineEvent, writeChannelTimelineEventOrThrow } from "../db/timeline-events";
@@ -5145,6 +5146,65 @@ export class ChannelObject extends DurableObject<Env> {
     const handler = `module:${moduleId}:${registration.key}`;
     const context: ModuleAlarmContext = {
       DB: this.env.DB,
+      ...(moduleId === "raid" ? {
+        sendShoutout: async (targetChannelId: string, idempotencyKey: string) => {
+          const channelState = await readDispatchChannelState(this.env.DB, channelId, new Date().toISOString());
+          const activation = channelState.activations.find((entry) => entry.moduleId === "raid");
+          const suppressionReason = chatOutputSuppressionReason({
+            moduleEnabled: activation?.enabled === true,
+            mandatory: false,
+            paused: channelState.controls.pause.active,
+            muted: channelState.controls.mute.active,
+          });
+          if (suppressionReason !== null) {
+            return { sent: false, reason: suppressionReason, detail: { from: channelId, to: targetChannelId } };
+          }
+          if (channelState.streamState !== "online") {
+            return { sent: false, reason: "stream_offline", detail: { from: channelId, to: targetChannelId } };
+          }
+          const prePost = { reason: null as string | null };
+          const claimBeforePost = async (): Promise<boolean> => {
+            const currentState = await readDispatchChannelState(this.env.DB, channelId, new Date().toISOString());
+            const currentActivation = currentState.activations.find((entry) => entry.moduleId === "raid");
+            prePost.reason = chatOutputSuppressionReason({
+              moduleEnabled: currentActivation?.enabled === true,
+              mandatory: false,
+              paused: currentState.controls.pause.active,
+              muted: currentState.controls.mute.active,
+            });
+            if (prePost.reason !== null) return false;
+            if (currentState.streamState !== "online") {
+              prePost.reason = "stream_offline";
+              return false;
+            }
+            const claim = await claimModuleAlarmSend(
+              this.ctx.storage,
+              `raid:shoutout:${idempotencyKey}`,
+              Date.now(),
+              undefined,
+              { automated: false },
+            );
+            if (claim !== true) {
+              prePost.reason = "already_attempted";
+              return false;
+            }
+            return true;
+          };
+          const result = await sendShoutout(this.env, channelId, targetChannelId, fetch, claimBeforePost);
+          if (prePost.reason !== null) {
+            return { sent: false, reason: prePost.reason, detail: { from: channelId, to: targetChannelId } };
+          }
+          if (result.sent) {
+            await finishModuleAlarmSend(
+              this.ctx.storage,
+              `raid:shoutout:${idempotencyKey}`,
+              "sent",
+              Date.now(),
+            );
+          }
+          return result;
+        },
+      } : {}),
       // Only the channel-points lifecycle needs Worker integrations; the Env is not structured-cloneable over test RPC.
       ...(moduleId === "channel_points" || moduleId === "song_requests" || moduleId === "discord" ? {
         environment: this.env,
@@ -10859,6 +10919,40 @@ export class ChannelObject extends DurableObject<Env> {
     if (outcome !== "enqueued") return outcome;
     await this.pruneCompletedClipJobs(now);
     return "enqueued";
+  }
+
+  /** Read one value from module-owned durable storage. */
+  public async readModuleStorageValue(moduleId: string, key: string): Promise<unknown> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    return await this.ctx.storage.get(`module:${moduleId}:storage:${key}`);
+  }
+
+  /** Write a module-owned durable value from an event handler. */
+  public async writeModuleStorageValue(moduleId: string, key: string, value: unknown): Promise<void> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(`module:${moduleId}:storage:${key}`, value);
+      await bumpDurablePanelResources(transaction, [`module:${moduleId}:data`]);
+    });
+    await this.notifyCommittedPanelResources();
+  }
+
+  /** Delete a module-owned durable value from an event handler. */
+  public async deleteModuleStorageValue(moduleId: string, key: string): Promise<boolean> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    const deleted = await this.ctx.storage.transaction(async (transaction) => {
+      const removed = await transaction.delete(`module:${moduleId}:storage:${key}`);
+      if (removed) await bumpDurablePanelResources(transaction, [`module:${moduleId}:data`]);
+      return removed;
+    });
+    if (deleted) await this.notifyCommittedPanelResources();
+    return deleted;
   }
 
   /** Schedule one module-owned alarm key through its registered handler. */

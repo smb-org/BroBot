@@ -303,6 +303,7 @@ export const EVENT_CODES = [
   "channel_events.stream.online",
   "raid.outgoing",
   "raid.shoutout",
+  "raid.delayed_skipped",
   "raid.invalid",
   "shoutout.suppressed",
   "ads.announcement",

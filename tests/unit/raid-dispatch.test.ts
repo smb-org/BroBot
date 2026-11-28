@@ -5,8 +5,8 @@ import { encryptJson, parseKeyRing } from "../../src/worker/auth/crypto";
 import {
   upsertBotIdentity,
 } from "../../src/worker/db/bot-identity";
-import { dispatchEventSubNotification } from "../../src/worker/dispatch";
-import { insertAppAccessToken, insertChannel } from "./fixtures";
+import { dispatchEventSubNotification, type DispatchEnvironment } from "../../src/worker/dispatch";
+import { insertAppAccessToken, insertChannel, jsonResponse } from "./fixtures";
 import { TestD1Database } from "./test-d1";
 
 const KEY_RING = JSON.stringify({
@@ -108,14 +108,34 @@ describe("Raid dispatch", () => {
       })).run();
 
       const fetcher = vi.fn<typeof fetch>()
-        .mockResolvedValueOnce(new Response(JSON.stringify({ message: "gesperrt" }), { status: 429 }))
+        .mockResolvedValueOnce(jsonResponse({
+          error: "Too Many Requests",
+          status: 429,
+          message: "Shoutout cooldown active",
+        }, 429))
         .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ is_sent: true, message_id: "chat-1" }] }), { status: 200 }));
-
-      await dispatchEventSubNotification({
+      const writeModuleStorageValue = vi.fn().mockResolvedValue(undefined);
+      const scheduleModuleAlarm = vi.fn<(
+        moduleId: string,
+        handlerKey: string,
+        alarmKey: string,
+        deadline: number,
+        ownerRevision?: number,
+        streamGeneration?: number | null,
+      ) => Promise<void>>().mockResolvedValue(undefined);
+      const claimAutomatedChatOutput = vi.fn().mockResolvedValue(true);
+      const object = { writeModuleStorageValue, scheduleModuleAlarm, claimAutomatedChatOutput };
+      const environment = {
         DB: database as unknown as D1Database,
         TWITCH_CLIENT_ID: "client-id",
         TWITCH_CLIENT_SECRET: "client-secret",
         TOKEN_ENCRYPTION_KEYS: KEY_RING,
+        CHANNEL: { idFromName: () => "kanal-a", get: () => object },
+      } as unknown as DispatchEnvironment;
+      const scheduleStartedAt = Date.now();
+
+      await dispatchEventSubNotification({
+        ...environment,
       }, {
         channelId: "kanal-a",
         subscriptionType: "channel.raid",
@@ -131,14 +151,25 @@ describe("Raid dispatch", () => {
       }, fetcher, [raidModule]);
 
       expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(writeModuleStorageValue).toHaveBeenCalledWith("raid", "action:raid:raid-trigger:shoutout:retry", expect.objectContaining({
+        triggerId: "raid-trigger",
+        action: { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
+        retried: true,
+      }));
+      expect(scheduleModuleAlarm).toHaveBeenCalledWith(
+        "raid",
+        "actions",
+        "raid:raid-trigger:shoutout:retry",
+        expect.any(Number),
+        undefined,
+        null,
+      );
+      const scheduledAt = scheduleModuleAlarm.mock.calls[0]?.[3];
+      expect(typeof scheduledAt).toBe("number");
+      expect(scheduledAt).toBeGreaterThanOrEqual(scheduleStartedAt + 120_000);
       const rows = await database.prepare("SELECT code, detail_json FROM event_log ORDER BY rowid").all<{ code: string; detail_json: string }>();
-      expect(rows.results.map((row) => row.code)).toEqual([
-        "raid.shoutout",
-        "host.shoutout.failed",
-        "host.chat.sent",
-      ]);
-      expect(jsonRecord(rows.results[1]?.detail_json ?? "{}")).toMatchObject({ cause: "rate_limited", status: 429 });
-      expect(jsonRecord(rows.results[2]?.detail_json ?? "{}").text).toBe("Willkommen {legacy_token} quelle");
+      expect(rows.results.map((row) => row.code)).toEqual(["raid.shoutout", "host.chat.sent"]);
+      expect(jsonRecord(rows.results[1]?.detail_json ?? "{}").text).toBe("Willkommen {legacy_token} quelle");
     } finally {
       database.close();
     }
