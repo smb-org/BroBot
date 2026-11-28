@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { ModuleEvent, ModuleExecutionContext, ModuleLanguage } from "../../src/modules/contract";
 import type { SlotSettlementResult } from "../../src/modules/emote_slots/domain/settlement";
-import { DEFAULT_EMOTE_SLOT_SETTINGS } from "../../src/modules/emote_slots/contracts";
+import { DEFAULT_EMOTE_SLOT_SETTINGS, emoteSlotSettingsReadSchema, type EmoteSlotSettings } from "../../src/modules/emote_slots/contracts";
+import { calculateSlotPayoutRate } from "../../src/modules/emote_slots/domain/payout-rate";
 import { processEmoteSlotMessage } from "../../src/modules/emote_slots/service";
 
 const settlement = {
@@ -43,8 +44,69 @@ const contextFor = (replayed: boolean, language: ModuleLanguage = "en", result: 
 } as unknown as ModuleExecutionContext);
 
 describe("slot spin overlay messages", () => {
+  it.each([
+    { language: "de" as const, reply: "Der Slot ist gerade gesperrt, weil die Auszahlungsquote über 100 % liegt. Die Einstellungen müssen angepasst werden." },
+    { language: "en" as const, reply: "The slot is locked because its payout rate is above 100 %. The settings need to be adjusted." },
+  ])("refuses a migrated legacy table above one hundred percent in $language", async ({ language, reply }) => {
+    const legacySymbol = (id: string, code: string, name: string, weight: number, triple: number, isJackpot = false) =>
+      ({ id, source: "emoji", code, name, weight, triple, isJackpot });
+    const legacy: Record<string, unknown> = {
+      ...DEFAULT_EMOTE_SLOT_SETTINGS,
+      symbols: [
+        legacySymbol("cherry", "🍒", "Cherry", 4, 3),
+        legacySymbol("lemon", "🍋", "Lemon", 4, 3),
+        legacySymbol("bell", "🔔", "Bell", 3, 5),
+        legacySymbol("star", "⭐", "Star", 1, 300),
+        legacySymbol("diamond", "💎", "Diamond", 2, 8),
+        legacySymbol("seven", "7️⃣", "Seven", 1, 2, true),
+      ],
+    };
+    Reflect.deleteProperty(legacy, "pairPayoutBp");
+    const settings = emoteSlotSettingsReadSchema.parse(legacy);
+    const rate = calculateSlotPayoutRate(settings);
+    const context = contextFor(false, language);
+
+    expect(settings.symbols.find(({ id }) => id === "star")?.rarity).toBe("epic");
+    expect(rate.value).toBeGreaterThan(1);
+
+    const result = await processEmoteSlotMessage(eventFor(settings), context);
+
+    expect(context.points.settle).not.toHaveBeenCalled();
+    expect(result.actions).toEqual([{
+      kind: "chat",
+      text: reply,
+      target: settings.chatTarget,
+      replyToMessageId: "fictional-message-1",
+      automated: false,
+    }]);
+    expect(result.diagnostics).toEqual([{
+      code: "emote_slots.payout_rate_locked",
+      detail: { current: rate.value * 100 },
+    }]);
+  });
+
+  const allowedCustom: EmoteSlotSettings = {
+    ...DEFAULT_EMOTE_SLOT_SETTINGS,
+    jackpotSeed: 0,
+    jackpotShareBp: 0,
+    pairPayoutBp: 10_000,
+    symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol) => symbol.rarity === "legendary" ? symbol : { ...symbol, triple: 2 }),
+  };
+  it.each([
+    { label: "default", settings: DEFAULT_EMOTE_SLOT_SETTINGS },
+    { label: "allowed custom", settings: allowedCustom },
+  ])("still settles the $label table", async ({ settings }) => {
+    const context = contextFor(false);
+
+    expect(calculateSlotPayoutRate(settings).allowed).toBe(true);
+    const result = await processEmoteSlotMessage(eventFor(settings), context);
+
+    expect(context.points.settle).toHaveBeenCalledOnce();
+    expect(result.diagnostics).toEqual([]);
+  });
+
   it("passes the configured pair payout to settlement (protects=chat spins use the saved multiplier; fails_when=the settlement service silently falls back to another pair amount; no_claim=the ledger's arithmetic)", async () => {
-    const event = eventFor({ ...DEFAULT_EMOTE_SLOT_SETTINGS, pairPayoutBp: 22_500 });
+    const event = eventFor({ ...allowedCustom, pairPayoutBp: 12_000 });
     const context = contextFor(false);
 
     await processEmoteSlotMessage(event, context);
@@ -54,7 +116,7 @@ describe("slot spin overlay messages", () => {
       "slot",
       { accountId: "fictional-user-1", login: "nachtfalke" },
       50,
-      expect.objectContaining({ pairPayoutBp: 22_500 }),
+      expect.objectContaining({ pairPayoutBp: 12_000 }),
       expect.any(Object),
     );
   });

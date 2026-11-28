@@ -23,6 +23,7 @@ export const emoteSlotsCatalog = {
       invalidStake: "Der Einsatz muss eine ganze Zahl zwischen {min} und {max} sein.",
       insufficient: "Du hast {balance} Punkte, ein Dreh kostet mindestens {min}. Punkte gibt es fürs Mitchatten.",
       cooldown: "Bitte warte noch {seconds} Sekunden bis zu deinem nächsten Dreh.",
+      payoutRateLocked: "Der Slot ist gerade gesperrt, weil die Auszahlungsquote über 100 % liegt. Die Einstellungen müssen angepasst werden.",
     },
     panel: {
       ariaLabel: "Slot-Einstellungen",
@@ -150,6 +151,7 @@ export const emoteSlotsCatalog = {
       invalidStake: "Your stake must be a whole number between {min} and {max}.",
       insufficient: "You have {balance} points; a spin costs at least {min}. Earn points by chatting.",
       cooldown: "Please wait {seconds} seconds before your next spin.",
+      payoutRateLocked: "The slot is locked because its payout rate is above 100 %. The settings need to be adjusted.",
     },
     panel: {
       ariaLabel: "Slot settings",

@@ -1,7 +1,8 @@
 import type { ModuleEvent, ModuleExecutionContext, ModuleLanguage, ModuleResult } from "../contract";
-import type { EmoteSlotSettings } from "./contracts";
+import { emoteSlotChatCopyForLanguage, type EmoteSlotSettings } from "./contracts";
 import { formatSlotReply, parseSlotStake, slotErrorReply } from "./domain/chat";
 import { drawSlotSymbols } from "./domain/random";
+import { calculateSlotPayoutRate } from "./domain/payout-rate";
 import { slotSettlementTable, type SlotSettlementResult } from "./domain/settlement";
 import { isSevenTvSymbolMissing } from "./domain/seven-tv";
 import { fetchSevenTvEmotes } from "./seven-tv";
@@ -67,6 +68,20 @@ export const processEmoteSlotMessage = async (
   if (!parsed.ok) {
     return sendThrottledError(context, event, accountId, messageId,
       parsed.reason === "out_of_range" ? "out_of_range" : "invalid", language, await context.points.balance(accountId));
+  }
+
+  const payoutRate = calculateSlotPayoutRate(event.settings);
+  if (!payoutRate.allowed) {
+    return {
+      actions: [{
+        kind: "chat",
+        text: emoteSlotChatCopyForLanguage(language).payoutRateLocked,
+        target: event.settings.chatTarget,
+        replyToMessageId: messageId,
+        automated: false,
+      }],
+      diagnostics: [{ code: "emote_slots.payout_rate_locked", detail: { current: payoutRate.value * 100 } }],
+    };
   }
 
   const symbols = drawSlotSymbols(event.settings);

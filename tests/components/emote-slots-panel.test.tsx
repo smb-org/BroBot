@@ -289,6 +289,30 @@ describe("emote slot settings controls", () => {
     expect(screen.getByText(emoteSlotsCatalog.de.panel.quoteFieldError)).toBeInTheDocument();
   });
 
+  it("loads a migrated locked legacy table in the editor and shows its rate", () => {
+    stubEmoteList();
+    const legacySymbol = (id: string, code: string, name: string, weight: number, triple: number, isJackpot = false) =>
+      ({ id, source: "emoji", code, name, weight, triple, isJackpot });
+    const legacy: Record<string, unknown> = {
+      ...emoteSlotDefaultSettingsForLanguage("de"),
+      symbols: [
+        legacySymbol("cherry", "🍒", "Cherry", 4, 3),
+        legacySymbol("lemon", "🍋", "Lemon", 4, 3),
+        legacySymbol("bell", "🔔", "Bell", 3, 5),
+        legacySymbol("star", "⭐", "Star", 1, 300),
+        legacySymbol("diamond", "💎", "Diamond", 2, 8),
+        legacySymbol("seven", "7️⃣", "Seven", 1, 2, true),
+      ],
+    };
+    Reflect.deleteProperty(legacy, "pairPayoutBp");
+    const settings = emoteSlotSettingsReadSchema.parse(legacy);
+    const { container } = renderReelTable(settings);
+
+    expect(calculateSlotPayoutRateForDraft(legacy, emoteSlotSettingsReadSchema)?.allowed).toBe(false);
+    expect(container.querySelector(".slot-rate-line")).toHaveAttribute("data-status", "locked");
+    expect(container.querySelector(".slot-rate-value")).toHaveTextContent("126,6 %");
+  });
+
   it("locks save with a neutral icon button and reserved reason (protects=save cannot submit above one hundred percent and exposes the lock reason; fails_when=the save remains active, loses its lock icon, or omits the reason; no_claim=server-side payout validation)", () => {
     const copy = emoteSlotSettingsEditorCatalog.de;
     const reason = emoteSlotsCatalog.de.panel.quoteLockedReason;
