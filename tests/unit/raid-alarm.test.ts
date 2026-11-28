@@ -281,6 +281,42 @@ describe("Raid action alarm", () => {
     }
   });
 
+  it("records the first credential failure while keeping the retry payload", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:shoutout:retry`;
+    const values = new Map<string, unknown>([[alarmStorageKey(alarmKey), shoutoutPayload(true)]]);
+    const sendShoutout = vi.fn().mockResolvedValue({
+      sent: false,
+      reason: "retry_pending",
+      retryAt: Date.now() + 60_000,
+      detail: { from: "kanal-a", to: TARGET_ID },
+      retryDiagnostic: {
+        cause: "app_token_unavailable",
+        detail: { from: "kanal-a", to: TARGET_ID },
+      },
+    });
+    const { context, database, diagnostics } = await makeAlarmContext({}, { values, sendShoutout });
+    try {
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(diagnostics).toContainEqual(expect.objectContaining({
+        triggerId: TRIGGER_ID,
+        entries: [{
+          code: "host.shoutout.failed",
+          detail: {
+            cause: "app_token_unavailable",
+            from: "kanal-a",
+            to: TARGET_ID,
+            toLogin: SOURCE_LOGIN,
+            retried: true,
+          },
+        }],
+      }));
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(true);
+    } finally {
+      database.close();
+    }
+  });
+
   it("drops a retry rejected again and records the cause and retried flag", async () => {
     vi.useFakeTimers();
     const attemptTime = Date.parse("2026-10-01T10:00:00.000Z");

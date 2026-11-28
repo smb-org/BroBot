@@ -922,12 +922,23 @@ export interface ModuleAlarmContext {
   sendShoutout?: (
     targetChannelId: string,
     idempotencyKey: string,
-    retry?: { triggerId: string; targetLogin?: string; retried: boolean },
+    retry?: {
+      triggerId: string;
+      targetLogin?: string;
+      retried: boolean;
+      giveUpAt?: number;
+      credentialFailureLogged?: boolean;
+      lastFailureReason?: string;
+    },
   ) => Promise<{
     sent: boolean;
     reason: string | null;
     detail: Readonly<Record<string, string | number | boolean | null>>;
     retryAt?: number;
+    retryDiagnostic?: {
+      cause: string;
+      detail: Readonly<Record<string, string | number | boolean | null>>;
+    };
   }>;
   /** Worker bindings for modules whose serialized lifecycle calls use Helix. */
   environment?: Env;

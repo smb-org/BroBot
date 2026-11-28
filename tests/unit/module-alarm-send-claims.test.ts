@@ -63,19 +63,34 @@ describe("module alarm send claims", () => {
   it("keeps a cooldown deadline with the shoutout claim for enqueue recovery", async () => {
     const storage = storageFor();
     const retryAt = 10_000 + 120_000;
+    const giveUpAt = retryAt + 10 * 60_000;
 
     expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_000, undefined, { automated: false })).toBe(true);
-    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt)).toBe(true);
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt, {
+      giveUpAt,
+      retryFailureLogged: false,
+    })).toBe(true);
 
     expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toEqual({
       status: "rate_limited",
       at: 10_001,
       retryAt,
+      giveUpAt,
+      retryFailureLogged: false,
     });
     expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_002, undefined, { automated: false })).toBe(false);
 
-    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_003, retryAt + 60_000)).toBe(true);
-    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toMatchObject({ retryAt: retryAt + 60_000 });
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_003, retryAt + 60_000, {
+      giveUpAt,
+      retryFailureLogged: true,
+      failureReason: "app_token_unavailable",
+    })).toBe(true);
+    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toMatchObject({
+      retryAt: retryAt + 60_000,
+      giveUpAt,
+      retryFailureLogged: true,
+      failureReason: "app_token_unavailable",
+    });
   });
 
   it("claims eight direct replies without spending the automated allowance and never reclaims them", async () => {

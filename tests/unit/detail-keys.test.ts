@@ -72,7 +72,7 @@ describe("diagnostic detail keys", () => {
       "message", "minimumEmotes", "moderator", "multiplier", "name", "person", "reason", "recipient",
       "remainingSeconds", "removed", "requiredTier", "response", "retried", "retryAfter", "scope", "seconds", "skipped", "source",
       "sourceChannelId", "startedAt", "status", "streamState", "target", "targetChannelId", "text",
-      "threshold", "tier", "title", "to", "twitchMessage", "variable", "viewCount", "viewers", "windowStart",
+      "threshold", "tier", "title", "to", "toLogin", "twitchMessage", "variable", "viewCount", "viewers", "windowStart",
     ]);
   });
 

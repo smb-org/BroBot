@@ -36,6 +36,13 @@ const readRaidAlarmPayload = (value: unknown): RaidAlarmPayload | null => {
     ...(Array.isArray(value.attributions) && value.attributions.every((entry) => typeof entry === "string")
       ? { attributions: value.attributions }
       : {}),
+    ...(typeof value.giveUpAt === "number" && Number.isSafeInteger(value.giveUpAt)
+      ? { giveUpAt: value.giveUpAt }
+      : {}),
+    ...(typeof value.credentialFailureLogged === "boolean"
+      ? { credentialFailureLogged: value.credentialFailureLogged }
+      : {}),
+    ...(typeof value.lastFailureReason === "string" ? { lastFailureReason: value.lastFailureReason } : {}),
   };
 };
 
@@ -96,8 +103,24 @@ const sendShoutout = async (
       triggerId: payload.triggerId,
       ...(action.targetLogin === undefined ? {} : { targetLogin: action.targetLogin }),
       retried: payload.retried,
+      ...(payload.giveUpAt === undefined ? {} : { giveUpAt: payload.giveUpAt }),
+      ...(payload.credentialFailureLogged === undefined ? {} : { credentialFailureLogged: payload.credentialFailureLogged }),
+      ...(payload.lastFailureReason === undefined ? {} : { lastFailureReason: payload.lastFailureReason }),
     });
-  if (result.reason === "retry_pending") return false;
+  if (result.reason === "retry_pending") {
+    if (result.retryDiagnostic !== undefined) {
+      await writeDiagnostic(context, payload.triggerId, {
+        code: "host.shoutout.failed" satisfies EventCode,
+        detail: {
+          cause: result.retryDiagnostic.cause,
+          ...result.retryDiagnostic.detail,
+          ...(action.targetLogin === undefined ? {} : { toLogin: action.targetLogin }),
+          retried: true,
+        },
+      });
+    }
+    return false;
+  }
   if (result.reason === "already_attempted") return true;
   if (result.reason === "module_disabled" || result.reason === "stream_offline") {
     await writeDiagnostic(context, payload.triggerId, skippedDiagnostic(result.reason, "shoutout"));
