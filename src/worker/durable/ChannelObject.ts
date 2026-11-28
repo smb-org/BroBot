@@ -507,6 +507,8 @@ const STATISTICS_WORD_COUNT_TABLE = "statistics_word_counts";
 const STATISTICS_WORD_SEEN_TABLE = "statistics_word_seen";
 const STATISTICS_WORD_SCHEMA_VERSION = 2;
 const STATISTICS_WORD_CHATTER_SEEN_PAIR_LIMIT = 50_000;
+// ponytail: the ingest cache has a 60-second staleness ceiling before the next message re-reads D1.
+const STATISTICS_WORD_INGEST_SETTINGS_CACHE_TTL_MS = 60_000;
 const STATISTICS_WORD_COUNTER_ALARM_KEY = "statistics:word_counter_publish";
 const STATISTICS_WORD_COUNTER_PENDING_KEY = "statistics:word_counter_pending";
 const STATISTICS_WORD_COUNTER_LAST_PUBLISHED_KEY = "statistics:word_counter_last_published";
@@ -1005,7 +1007,11 @@ export class ChannelObject extends DurableObject<Env> {
   private statisticsWordSeenByChatter = new Map<string, Set<string>>();
   private statisticsWordSeenWindowStart: number | null = null;
   private statisticsWordSeenPairCount = 0;
-  private statisticsWordIngestSettingsCache: StatisticsWordIngestSettings | null = null;
+  private statisticsWordIngestSettingsCache: {
+    settings: StatisticsWordIngestSettings;
+    cachedAt: number;
+  } | null = null;
+  private statisticsWordIngestSettingsInstalled: StatisticsWordIngestSettings | null = null;
   private statisticsWordIngestSettingsGeneration = 0;
   private statisticsWordIngestSettingsRead: {
     generation: number;
@@ -5544,10 +5550,13 @@ export class ChannelObject extends DurableObject<Env> {
     };
   }
 
-  /** Reads once per DO instance; the statistics settings-save hook refreshes this cache. */
+  /** Reads once per DO instance until expiry; the statistics settings-save hook remains the fast refresh path. */
   private async readStatisticsWordIngestSettings(): Promise<StatisticsWordIngestSettings> {
     for (;;) {
-      if (this.statisticsWordIngestSettingsCache !== null) return this.statisticsWordIngestSettingsCache;
+      const cached = this.statisticsWordIngestSettingsCache;
+      if (cached !== null && Date.now() - cached.cachedAt < STATISTICS_WORD_INGEST_SETTINGS_CACHE_TTL_MS) {
+        return cached.settings;
+      }
       const generation = this.statisticsWordIngestSettingsGeneration;
       const pendingRead = this.statisticsWordIngestSettingsRead;
       if (pendingRead?.generation === generation) {
@@ -5575,7 +5584,13 @@ export class ChannelObject extends DurableObject<Env> {
           countWordsOncePerPerson: settings.countWordsOncePerPerson,
         };
         if (generation === this.statisticsWordIngestSettingsGeneration) {
-          this.statisticsWordIngestSettingsCache = ingestSettings;
+          const previouslyInstalled = this.statisticsWordIngestSettingsInstalled;
+          if (previouslyInstalled !== null &&
+              previouslyInstalled.countWordsOncePerPerson !== ingestSettings.countWordsOncePerPerson) {
+            this.clearStatisticsWordSeen();
+          }
+          this.statisticsWordIngestSettingsInstalled = ingestSettings;
+          this.statisticsWordIngestSettingsCache = { settings: ingestSettings, cachedAt: Date.now() };
         }
         return ingestSettings;
       })();
@@ -5596,12 +5611,15 @@ export class ChannelObject extends DurableObject<Env> {
     this.statisticsWordSeenPairCount = 0;
   }
 
-  private rotateStatisticsWordSeenWindow(windowStart: number): void {
-    if (!Number.isSafeInteger(windowStart)) return;
-    if (this.statisticsWordSeenWindowStart === windowStart) return;
+  private rotateStatisticsWordSeenWindow(windowStart: number): boolean {
+    if (!Number.isSafeInteger(windowStart)) return false;
+    const activeWindowStart = this.statisticsWordSeenWindowStart;
+    if (activeWindowStart !== null && windowStart < activeWindowStart) return false;
+    if (activeWindowStart === windowStart) return true;
     this.statisticsWordSeenByChatter.clear();
     this.statisticsWordSeenWindowStart = windowStart;
     this.statisticsWordSeenPairCount = 0;
+    return true;
   }
 
   /** Counts accepted chat in either stream state; timer baselines separate each interval state. */
@@ -5781,7 +5799,7 @@ export class ChannelObject extends DurableObject<Env> {
     chatterUserId: string | null = null,
     countWordsOncePerPerson = false,
   ): string[] {
-    this.rotateStatisticsWordSeenWindow(windowStart);
+    const canUseSeenState = this.rotateStatisticsWordSeenWindow(windowStart);
     if (streamId === null || streamId.length === 0) return [];
 
     const now = Date.now();
@@ -5832,7 +5850,9 @@ export class ChannelObject extends DurableObject<Env> {
 
     if (textFragments.length === 0) return [];
     const details = tokenizeStatisticsWordDetails(textFragments);
-    const trackedChatterId = countWordsOncePerPerson && typeof chatterUserId === "string" && chatterUserId.length > 0
+    // ponytail: late messages from a past window count without once-per-person deduplication.
+    const trackedChatterId = countWordsOncePerPerson && canUseSeenState &&
+      typeof chatterUserId === "string" && chatterUserId.length > 0
       ? chatterUserId
       : null;
     const seenWords = trackedChatterId === null ? undefined : this.statisticsWordSeenByChatter.get(trackedChatterId);
@@ -6268,15 +6288,10 @@ export class ChannelObject extends DurableObject<Env> {
 
   /** Refreshes cached ingest settings and ignored-word data after the statistics settings save. */
   public async refreshStatisticsWordRankingAfterSettingsChange(): Promise<void> {
-    const previousIngestSettings = this.statisticsWordIngestSettingsCache;
     this.statisticsWordIngestSettingsCache = null;
     this.statisticsWordIngestSettingsGeneration += 1;
     this.statisticsWordIngestSettingsRead = null;
-    const currentIngestSettings = await this.readStatisticsWordIngestSettings();
-    if (previousIngestSettings !== null &&
-        previousIngestSettings.countWordsOncePerPerson !== currentIngestSettings.countWordsOncePerPerson) {
-      this.clearStatisticsWordSeen();
-    }
+    await this.readStatisticsWordIngestSettings();
     const scopes = await this.readStatisticsWordRankingScopes();
     if (scopes.size === 0) return;
     this.invalidateStatisticsWordRankingData();

@@ -798,6 +798,7 @@ const objectFor = (
   (object as unknown as { statisticsWordIngestSettingsCache: null }).statisticsWordIngestSettingsCache = null;
   (object as unknown as { statisticsWordIngestSettingsGeneration: number }).statisticsWordIngestSettingsGeneration = 0;
   (object as unknown as { statisticsWordIngestSettingsRead: null }).statisticsWordIngestSettingsRead = null;
+  (object as unknown as { statisticsWordIngestSettingsInstalled: null }).statisticsWordIngestSettingsInstalled = null;
   return object;
 };
 
