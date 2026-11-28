@@ -321,6 +321,53 @@ describe("temporary VIP operation queue", () => {
     }, { twitch: { add } });
   });
 
+  it("keeps a failed-removal extension reserved while its regrant POST is pending", async () => {
+    let markAddStarted: (() => void) | undefined;
+    const addStarted = new Promise<void>((resolve) => { markAddStarted = resolve; });
+    let finishFirstAdd: ((result: { ok: true } | { ok: false; reason: string }) => void) | undefined;
+    let addCalls = 0;
+    const get = vi.fn().mockResolvedValue({ ok: true as const, isVip: false });
+    const add = vi.fn(() => {
+      addCalls += 1;
+      if (addCalls === 1) {
+        markAddStarted?.();
+        return new Promise<{ ok: true } | { ok: false; reason: string }>((resolve) => { finishFirstAdd = resolve; });
+      }
+      return Promise.resolve({ ok: true as const });
+    });
+
+    await inStore(async (store, state) => {
+      insertRow(state.storage, { removalFailedAt: BASE_NOW, removalAttempts: 1 });
+      const extension = store.extend({
+        operationId: "pending-extension-regrant",
+        person,
+        grantedBy: actor,
+        durationMs: DAY,
+        maximumRemainingMs: MAXIMUM,
+        source: "dashboard",
+      });
+      await addStarted;
+
+      const rejected = await store.grant(grantInput({
+        operationId: "grant-during-extension-regrant",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(rejected).toMatchObject({ status: "limit_reached", limit: 1 });
+
+      finishFirstAdd?.({ ok: false, reason: "forbidden" });
+      expect((await extension).status).toBe("rejected");
+
+      const granted = await store.grant(grantInput({
+        operationId: "grant-after-extension-regrant-fails",
+        person: { userId: "other-user", login: "other_viewer", displayName: "Other Viewer" },
+        maximumConcurrent: 1,
+      }));
+      expect(granted.status).toBe("granted");
+      expect(add).toHaveBeenCalledTimes(2);
+    }, { twitch: { get, add } });
+  });
+
   it("serializes concurrent grants for different users through the same runner", async () => {
     let finishFirstAdd: ((result: { ok: true }) => void) | undefined;
     let markFirstAddStarted: (() => void) | undefined;

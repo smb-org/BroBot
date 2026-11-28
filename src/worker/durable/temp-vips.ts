@@ -521,39 +521,31 @@ export class TempVipStore {
 
       const sequence = this.nextSequenceSync();
       if (kind === "grant" && maximumConcurrent !== undefined && maximumConcurrent !== null) {
-        const alreadyOccupiesSlot = this.sql.exec<{ present: number }>(
-          `SELECT EXISTS(SELECT 1 FROM temp_vips
-            WHERE user_id = ? AND classification = 'temporary' AND expires_at IS NOT NULL)
-            OR EXISTS(SELECT 1 FROM temp_vip_ops
-              WHERE user_id = ? AND kind = 'grant' AND status != 'done') AS present`,
+        const occupancy = this.sql.exec<{ count: number; already_occupies_slot: number }>(
+          `WITH occupied_users AS (
+             SELECT user_id FROM temp_vips
+              WHERE classification = 'temporary' AND expires_at IS NOT NULL
+             UNION
+             SELECT user_id FROM temp_vip_ops
+              WHERE kind IN ('grant', 'extend') AND status != 'done'
+           )
+           SELECT COUNT(*) AS count,
+                  EXISTS(SELECT 1 FROM occupied_users WHERE user_id = ?) AS already_occupies_slot
+             FROM occupied_users`,
           userId,
-          userId,
-        ).one().present === 1;
-        if (!alreadyOccupiesSlot) {
-          const occupied = this.sql.exec<{ count: number }>(
-            `SELECT
-               (SELECT COUNT(*) FROM temp_vips
-                 WHERE classification = 'temporary' AND expires_at IS NOT NULL)
-               +
-               (SELECT COUNT(DISTINCT candidate.user_id) FROM temp_vip_ops AS candidate
-                 WHERE candidate.kind = 'grant' AND candidate.status != 'done'
-                   AND NOT EXISTS(SELECT 1 FROM temp_vips
-                     WHERE temp_vips.user_id = candidate.user_id
-                       AND temp_vips.classification = 'temporary' AND temp_vips.expires_at IS NOT NULL)) AS count`,
-          ).one().count;
-          if (occupied >= maximumConcurrent) {
-            const result: ModuleTempVipResult = { status: "limit_reached", limit: maximumConcurrent };
-            this.sql.exec(
-              `INSERT INTO temp_vip_ops
-                (operation_id, kind, user_id, user_login, payload_json, status, attempts, next_attempt_at,
-                 result_json, created_at, finished_at, enqueue_sequence)
-               VALUES (?, ?, ?, ?, ?, 'done', 0, ?, ?, ?, ?, ?)`,
-              operationId, kind, userId, userLogin, payloadJson, now, JSON.stringify(result), now, now, sequence,
-            );
-            return this.sql.exec<TempVipOperationSql>(
-              "SELECT * FROM temp_vip_ops WHERE operation_id = ?", operationId,
-            ).one();
-          }
+        ).one();
+        if (occupancy.already_occupies_slot !== 1 && occupancy.count >= maximumConcurrent) {
+          const result: ModuleTempVipResult = { status: "limit_reached", limit: maximumConcurrent };
+          this.sql.exec(
+            `INSERT INTO temp_vip_ops
+              (operation_id, kind, user_id, user_login, payload_json, status, attempts, next_attempt_at,
+               result_json, created_at, finished_at, enqueue_sequence)
+             VALUES (?, ?, ?, ?, ?, 'done', 0, ?, ?, ?, ?, ?)`,
+            operationId, kind, userId, userLogin, payloadJson, now, JSON.stringify(result), now, now, sequence,
+          );
+          return this.sql.exec<TempVipOperationSql>(
+            "SELECT * FROM temp_vip_ops WHERE operation_id = ?", operationId,
+          ).one();
         }
       }
       this.sql.exec(

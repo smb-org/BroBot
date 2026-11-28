@@ -11,7 +11,6 @@ const maximumConcurrentField = ({ value, onChange, disabled, readOnly, label, hi
   return <SwitchRow
     label={label}
     ariaLabel={label}
-    hint={hint}
     checked={enabled}
     onChange={(next) => { onChange(next ? 1 : null); }}
     disabled={disabled}
@@ -25,7 +24,7 @@ const maximumConcurrentField = ({ value, onChange, disabled, readOnly, label, hi
       max={100}
       step={1}
       disabled={disabled || !enabled}
-      hint=""
+      hint={hint}
       required={enabled}
       {...(error === undefined ? {} : { error })}
       onChange={(next) => { onChange(next === "" ? null : next); }}

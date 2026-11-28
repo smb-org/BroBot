@@ -16,6 +16,32 @@ export const tempVipExpiryAnnouncementKey = (event: TempVipOutboxEvent): string 
 
 export type TempVipExpiryAnnouncementOutcome = "done" | "retry";
 
+const inFlightExpiryAnnouncements = new Map<string, Promise<TempVipExpiryAnnouncementOutcome>>();
+
+const announceExpiryOnce = (
+  event: TempVipOutboxEvent,
+  announceExpiry: (event: TempVipOutboxEvent) => Promise<TempVipExpiryAnnouncementOutcome>,
+): Promise<TempVipExpiryAnnouncementOutcome> => {
+  const inFlight = inFlightExpiryAnnouncements.get(event.eventId);
+  if (inFlight !== undefined) return inFlight;
+
+  const announcement = Promise.resolve().then(() => announceExpiry(event));
+  inFlightExpiryAnnouncements.set(event.eventId, announcement);
+  void announcement.then(
+    () => {
+      if (inFlightExpiryAnnouncements.get(event.eventId) === announcement) {
+        inFlightExpiryAnnouncements.delete(event.eventId);
+      }
+    },
+    () => {
+      if (inFlightExpiryAnnouncements.get(event.eventId) === announcement) {
+        inFlightExpiryAnnouncements.delete(event.eventId);
+      }
+    },
+  );
+  return announcement;
+};
+
 export const sendTempVipExpiryAnnouncement = async (
   event: TempVipOutboxEvent,
   dependencies: {
@@ -62,7 +88,8 @@ export const flushTempVipOutboxEvents = async (
   await dependencies.writeEventLog(events);
   const acknowledged: string[] = [];
   for (const event of events) {
-    if (tempVipExpiryAnnouncementKey(event) !== null && await dependencies.announceExpiry(event) === "retry") continue;
+    if (tempVipExpiryAnnouncementKey(event) !== null &&
+        await announceExpiryOnce(event, dependencies.announceExpiry) === "retry") continue;
     acknowledged.push(event.eventId);
   }
   if (acknowledged.length > 0) await dependencies.acknowledge(acknowledged);

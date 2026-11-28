@@ -6,6 +6,11 @@ import { runMigrations } from "./points-test-helpers";
 import type { TempVipOutboxEvent } from "../../src/worker/durable/temp-vips";
 import { TempVipStore } from "../../src/worker/durable/temp-vips";
 import {
+  claimModuleAlarmSend,
+  finishModuleAlarmSend,
+  type ClaimStorage,
+} from "../../src/worker/durable/module-alarm-send-claims";
+import {
   flushTempVipOutboxEvents,
   sendTempVipExpiryAnnouncement,
   tempVipExpiryAnnouncementKey,
@@ -158,6 +163,76 @@ describe("temporary VIP expiry announcement outbox", () => {
 
     expect(send).toHaveBeenCalledTimes(2);
     expect(acknowledge).toHaveBeenCalledWith(["outbox-expired"]);
+  });
+
+  it("does not acknowledge an event from a concurrent flush while its send is pending", async () => {
+    const channelId = `vip-expiry-concurrent-${String(++serial)}`;
+    await runInDurableObject(namespace.get(namespace.idFromName(channelId)), async (_instance, state) => {
+      const claimStorage = state.storage as unknown as ClaimStorage;
+      let markSendStarted: (() => void) | undefined;
+      const sendStarted = new Promise<void>((resolve) => { markSendStarted = resolve; });
+      let finishFirstSend: (() => Promise<void>) | undefined;
+      let attempts = 0;
+      const postedKeys: string[] = [];
+      const currentEvent = event();
+      const pendingIds = new Set([currentEvent.eventId]);
+      const send = vi.fn(async (_text: string, key: string) => {
+        const claim = await claimModuleAlarmSend(claimStorage, key, Date.parse(BASE_NOW), undefined, { automated: false });
+        if (claim !== true) return { retryable: false, delivery: "ambiguous" };
+        attempts += 1;
+        if (attempts === 1) {
+          markSendStarted?.();
+          return await new Promise<{ retryable: boolean; delivery: string }>((resolve) => {
+            finishFirstSend = async () => {
+              await finishModuleAlarmSend(claimStorage, key, "rejected", Date.parse(BASE_NOW));
+              resolve({ retryable: true, delivery: "rate_limited" });
+            };
+          });
+        }
+        postedKeys.push(key);
+        await finishModuleAlarmSend(claimStorage, key, "sent", Date.parse(BASE_NOW));
+        return { retryable: false, delivery: "delivered" };
+      });
+      const acknowledge = vi.fn((eventIds: readonly string[]) => {
+        for (const eventId of eventIds) pendingIds.delete(eventId);
+        return Promise.resolve();
+      });
+      const announce = (outboxEvent: TempVipOutboxEvent) => sendTempVipExpiryAnnouncement(outboxEvent, {
+        now: () => Date.parse(BASE_NOW),
+        isEnabled: () => Promise.resolve(true),
+        language: () => Promise.resolve("en" as const),
+        send,
+      });
+      let eventLogWrites = 0;
+      const flush = () => flushTempVipOutboxEvents(pendingIds.has(currentEvent.eventId) ? [currentEvent] : [], {
+        writeEventLog: () => {
+          eventLogWrites += 1;
+          return Promise.resolve();
+        },
+        acknowledge,
+        announceExpiry: announce,
+      });
+
+      const first = flush();
+      await sendStarted;
+      const second = flush();
+      await Promise.resolve();
+
+      expect(eventLogWrites).toBe(2);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(acknowledge).not.toHaveBeenCalled();
+      await finishFirstSend?.();
+      await Promise.all([first, second]);
+
+      expect(acknowledge).not.toHaveBeenCalled();
+      expect(pendingIds.has(currentEvent.eventId)).toBe(true);
+      await flush();
+
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(acknowledge).toHaveBeenCalledWith(["outbox-expired"]);
+      expect(postedKeys).toEqual([`temp-vip-expired:viewer_742:${EXPIRES_AT}`]);
+      expect(pendingIds.has(currentEvent.eventId)).toBe(false);
+    });
   });
 
   it("rechecks the setting before send and uses the login when display name is empty", async () => {
