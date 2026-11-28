@@ -9,14 +9,12 @@ import {
   decideAdBreak,
   decideAdPrewarning,
   MINIMUM_AD_REMINDER_LEAD_MS,
-  pendingAdsReminderTasks,
   renderAdCardText,
   renderBreakOverCardText,
   type AdPrewarningDecision,
   type AdsReminderTask,
 } from "../modules/ads/domain";
 import { ADS_OVERLAY_CARD_TEXT_MAX_LENGTH, adsSettingsForLanguage } from "../modules/ads/contracts";
-import type { AdsSettings } from "../modules/ads/contracts";
 import {
   getChannelModuleForChannel,
   type ChannelModuleRecord,
@@ -66,18 +64,12 @@ const channelLanguage = async (environment: AdPrewarningEnvironment, channelId: 
  * alarm that is waiting for it — the alarm would never return.
  */
 export interface AdScheduler {
-  schedule: (dueAtMs: number) => Promise<void>;
   clear: () => Promise<void>;
-  /** Replans the shared alarm only while the exact schedule generation is current. */
-  replanIfCurrent?: (
-    dueAtMs: number | null,
-    expected: {
-      generation?: number;
-      nextAdAt: string | null;
-      lastAdAt: string | null;
-      handledTaskIdentities?: readonly string[];
-    },
-  ) => Promise<boolean>;
+  /** Reconciles from current settings and schedule inside the channel object's schedule queue. */
+  reconcileAfterRun?: (
+    handledTaskIdentities: readonly string[],
+    grantedScopes?: readonly string[],
+  ) => Promise<void>;
   /** Store a freshly fetched schedule through the channel object's generation guard. */
   storeSchedule?: (
     schedule: AdSchedule,
@@ -119,17 +111,11 @@ const channelObject = (
   environment: AdPrewarningEnvironment,
   channelId: string,
 ): {
-  scheduleAdPrewarning: (dueAtMs: number) => Promise<void>;
   clearAdPrewarning: () => Promise<void>;
-  reconcileAdPrewarningIfCurrent: (
-    dueAtMs: number | null,
-    expectedGeneration: number,
-    expectedSchedule: {
-      nextAdAt: string | null;
-      lastAdAt: string | null;
-      handledTaskIdentities?: readonly string[];
-    },
-  ) => Promise<boolean>;
+  reconcileAdPrewarningAfterRun: (
+    handledTaskIdentities: readonly string[],
+    grantedScopes?: readonly string[],
+  ) => Promise<void>;
   storeAdSchedule: (
     schedule: AdSchedule,
     asOf: string,
@@ -177,11 +163,9 @@ const schedulerFor = (
   const stub = channelObject(environment, channelId);
   if (stub === null) return null;
   return {
-    schedule: async (dueAtMs) => { await stub.scheduleAdPrewarning(dueAtMs); },
     clear: async () => { await stub.clearAdPrewarning(); },
-    replanIfCurrent: async (dueAtMs, expected) => {
-      if (expected.generation === undefined) return false;
-      return await stub.reconcileAdPrewarningIfCurrent(dueAtMs, expected.generation, expected);
+    reconcileAfterRun: async (handledTaskIdentities, grantedScopes) => {
+      await stub.reconcileAdPrewarningAfterRun(handledTaskIdentities, grantedScopes);
     },
     readScheduleGeneration: () => stub.getAdScheduleGeneration(),
     readSchedule: async () => (await stub.getCachedAdSchedule())?.schedule ?? null,
@@ -199,11 +183,6 @@ const schedulerFor = (
     clearBreakOver: (startedAt) => stub.clearAdBreakOver(startedAt),
     enqueueOverlayAlert: (operationId, alert) => stub.enqueueOverlayAlert(operationId, alert),
   };
-};
-
-const schedule = async (scheduler: AdScheduler | null, dueAtMs: number): Promise<void> => {
-  if (!Number.isFinite(dueAtMs)) return;
-  await scheduler?.schedule(dueAtMs);
 };
 
 const clear = async (scheduler: AdScheduler | null): Promise<void> => {
@@ -307,61 +286,29 @@ const decisionDetail = (decision: AdPrewarningDecision): Readonly<Record<string,
   return decision.detail;
 };
 
-/**
- * Failures that happen before the claim/POST (identity or app token
- * unavailable, whether from `sendChatMessage` or from the schedule fetch in
- * `processAdPrewarning`) never touched the external send, so retrying is
- * safe -- callers throw for these to get a short retry instead of
- * ChannelObject's much longer default backoff, which would burn through the
- * (short) prewarning lead time. Anything at or after the claim
- * (`stale_before_send`, `already_attempted`) or an actual Twitch outcome is
- * excluded: that send may already be in flight or done.
- */
-const isRetryablePrePostFailure = (reason: string | null): boolean =>
+/** A transient failure before a reminder output is retried by the shared alarm dispatcher. */
+export class AdPrewarningRetryError extends Error {
+  constructor(reason: string, readonly retryAfterAt: number | null = null) {
+    super(`ad prewarning retryable failure: ${reason}`);
+    this.name = "AdPrewarningRetryError";
+  }
+}
+
+/** Failures before a chat claim/POST are safe to retry without risking duplicate output. */
+const isRetryableChatPrePostFailure = (reason: string | null): boolean =>
   reason === "bot_identity_missing" || reason === "app_token_unavailable";
 
-const replanFromSchedule = async (
+/** Transient schedule-fetch failures are safe to retry through the alarm dispatcher. */
+const isRetryableScheduleFailure = (reason: string | null): boolean =>
+  reason === "app_token_unavailable" ||
+  reason === "rate_limited" || reason === "timeout" || reason === "network_error" ||
+  (reason !== null && /^http_5\d\d$/u.test(reason));
+
+const reconcileAfterRun = async (
   scheduler: AdScheduler | null,
-  settings: Pick<AdsSettings, "leadSeconds" | "prewarningText" | "prewarningTextEnabled" | "overlayCardsEnabled" | "overlayCardMarks" | "overlayCardText">,
-  adSchedule: { nextAdAt: string | null; lastAdAt: string | null },
-  nowAtMs: number,
-  breakOvers: readonly AdBreakOverAlarm[] = [],
-  expectedCurrent?: {
-    generation?: number;
-    nextAdAt: string | null;
-    lastAdAt: string | null;
-    handledTaskIdentities?: readonly string[];
-  },
-  handledTaskIdentities: ReadonlySet<string> = new Set(),
-): Promise<void> => {
-  const reminderAt = pendingAdsReminderTasks(settings, adSchedule, nowAtMs)
-    .find((task) => !handledTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
-  const breakOverAt = breakOvers.map(({ dueAtMs }) => dueAtMs)
-    .filter((dueAtMs) => dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS)
-    .sort((left, right) => left - right)[0] ?? null;
-  const dueAtMs = reminderAt === null ? breakOverAt : breakOverAt === null ? reminderAt : Math.min(reminderAt, breakOverAt);
-  if (expectedCurrent !== undefined) {
-    if (scheduler?.replanIfCurrent !== undefined && expectedCurrent.generation !== undefined) {
-      await scheduler.replanIfCurrent(dueAtMs, {
-        ...expectedCurrent,
-        handledTaskIdentities: [...handledTaskIdentities],
-      });
-      return;
-    }
-    const [currentGeneration, currentSchedule] = await Promise.all([
-      scheduler?.readScheduleGeneration?.(),
-      scheduler?.readSchedule?.(),
-    ]);
-    if (expectedCurrent.generation !== undefined && currentGeneration !== undefined &&
-        currentGeneration !== expectedCurrent.generation) return;
-    if (currentSchedule !== undefined && (
-      (currentSchedule?.nextAdAt ?? null) !== expectedCurrent.nextAdAt ||
-      (currentSchedule?.lastAdAt ?? null) !== expectedCurrent.lastAdAt
-    )) return;
-  }
-  if (dueAtMs === null) await clear(scheduler);
-  else await schedule(scheduler, dueAtMs);
-};
+  handledTaskIdentities: ReadonlySet<string>,
+  grantedScopes?: readonly string[],
+): Promise<void> => await scheduler?.reconcileAfterRun?.([...handledTaskIdentities], grantedScopes);
 
 /** Fetches the schedule on an EventSub occasion and sets the prewarning alarm. */
 export const refreshAdPrewarning = async (
@@ -421,9 +368,6 @@ export const refreshAdPrewarning = async (
   }
 
   if (!remindersEnabled) return;
-  if (!storedByChannelObject) {
-    await replanFromSchedule(scheduler, configured.settings, currentSchedule, nowMsFrom(now));
-  }
 };
 
 /** Runs the due prewarning after a fresh schedule fetch. */
@@ -441,13 +385,14 @@ export const processAdPrewarning = async (
   if (configured === null) {
     const staleBreakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
     for (const breakOver of staleBreakOvers) await scheduler?.clearBreakOver?.(breakOver.startedAt);
-    await clear(scheduler);
+    await reconcileAfterRun(scheduler, new Set());
     return;
   }
   const settings = configured.settings;
   const remindersEnabled = isMessageEnabled(settings, "prewarningText", "prewarningTextEnabled") || settings.overlayCardsEnabled;
   const nowAtMs = nowMsFrom(now);
-  let breakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
+  const handledTaskIdentities = new Set<string>();
+  const breakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
 
   for (const breakOver of breakOvers.filter(({ dueAtMs }) => dueAtMs <= nowAtMs)) {
     if (settings.breakOverCardEnabled && scheduler?.enqueueOverlayAlert !== undefined) {
@@ -465,16 +410,16 @@ export const processAdPrewarning = async (
     }
     await scheduler?.clearBreakOver?.(breakOver.startedAt);
   }
-  breakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
 
   if (!remindersEnabled) {
-    await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
+    await reconcileAfterRun(scheduler, handledTaskIdentities);
     return;
   }
 
   const scopeState = await moduleBroadcasterScopeState(environment.DB, channelId, adsModule);
   if (scopeState.missing.length > 0) {
-    await scopeMissing(environment, channelId, triggerId, now, scheduler);
+    await writeOne(environment, channelId, triggerId, now, "ads.prewarning.scope_missing", { scope: WARNING_SCOPE });
+    await reconcileAfterRun(scheduler, handledTaskIdentities, []);
     return;
   }
 
@@ -489,22 +434,25 @@ export const processAdPrewarning = async (
   );
   if (!result.fetched || result.schedule === null) {
     if (isScopeMissingReason(result.reason)) {
-      await scopeMissing(environment, channelId, triggerId, now, scheduler);
-      const remainingBreakOvers = [...await scheduler?.readBreakOvers?.() ?? []];
-      await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, remainingBreakOvers);
+      await writeOne(environment, channelId, triggerId, now, "ads.prewarning.scope_missing", { scope: WARNING_SCOPE });
+      await reconcileAfterRun(scheduler, handledTaskIdentities, []);
       return;
-    } else {
-      await writeDiagnostics(environment, channelId, triggerId, now, [scheduleFailureDiagnostic(result)]);
-      // Same short-retry treatment as the pre-POST failures below: this
-      // fetch never reached the ad break's chat send, so retrying is safe
-      // until the planned ad break starts; after that a warning is pointless.
-      const adStartsAtMs = scheduledDueAtMs + configured.settings.leadSeconds * 1000;
-      if (result.reason !== null && isRetryablePrePostFailure(result.reason) && Date.parse(now) < adStartsAtMs) {
-        throw new Error(`ad prewarning retryable failure: ${result.reason}`);
-      }
     }
+    await writeDiagnostics(environment, channelId, triggerId, now, [scheduleFailureDiagnostic(result)]);
     const cachedSchedule = await scheduler?.readSchedule?.() ?? null;
-    await replanFromSchedule(scheduler, settings, cachedSchedule ?? { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
+    const cachedAdStartAtMs = typeof cachedSchedule?.nextAdAt === "string"
+      ? Date.parse(cachedSchedule.nextAdAt)
+      : Number.NaN;
+    const adStartsAtMs = Number.isFinite(cachedAdStartAtMs)
+      ? cachedAdStartAtMs
+      : scheduledDueAtMs + settings.leadSeconds * 1_000;
+    if (isRetryableScheduleFailure(result.reason) && nowAtMs < adStartsAtMs) {
+      const retryAfterAt = typeof result.detail.retryAfter === "number" && Number.isFinite(result.detail.retryAfter)
+        ? result.detail.retryAfter
+        : null;
+      throw new AdPrewarningRetryError(result.reason ?? "schedule_fetch_failed", retryAfterAt);
+    }
+    await reconcileAfterRun(scheduler, handledTaskIdentities);
     return;
   }
 
@@ -515,7 +463,7 @@ export const processAdPrewarning = async (
     reconcileAlarm: false,
   });
   if (currentSchedule === null) {
-    await replanFromSchedule(scheduler, settings, { nextAdAt: null, lastAdAt: null }, nowAtMs, breakOvers);
+    await reconcileAfterRun(scheduler, handledTaskIdentities);
     return;
   }
 
@@ -527,13 +475,11 @@ export const processAdPrewarning = async (
     ? adsReminderTasksForSchedule(settings, freshSchedule).filter((task) => Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000)
     : [];
   const validatedNextAdAt = freshSchedule.nextAdAt;
-  const validatedScheduleGeneration = await scheduler?.readScheduleGeneration?.();
   const scheduleIsStillCurrent = async (): Promise<boolean> => {
     const latestSchedule = await scheduler?.readSchedule?.() ?? null;
     return latestSchedule === null || latestSchedule.nextAdAt === validatedNextAdAt;
   };
   const cardTasks = dueTasks.filter((task): task is Extract<AdsReminderTask, { kind: "card" }> => task.kind === "card");
-  const handledTaskIdentities = new Set<string>();
   for (const task of cardTasks) {
     if (scheduler?.enqueueOverlayAlert === undefined) continue;
     if (!await scheduleIsStillCurrent()) break;
@@ -565,6 +511,7 @@ export const processAdPrewarning = async (
   const dueChatTask = dueTasks.find((task): task is Extract<AdsReminderTask, { kind: "chat" }> => task.kind === "chat");
   const diagnostics: ModuleDiagnostic[] = [];
   let retryableFailureReason: string | null = null;
+  let retryAfterAt: number | null = null;
   if (chatTask !== undefined) {
     const decision = decideAdPrewarning({
       settings,
@@ -605,20 +552,21 @@ export const processAdPrewarning = async (
         diagnostics.push({ code: "host.chat.skipped" satisfies EventCode, detail: { reason: sent.reason } });
       } else {
         diagnostics.push({ code: "host.chat.failed" satisfies EventCode, detail: { reason: sent.reason, ...sent.detail } });
-        if (isRetryablePrePostFailure(sent.reason)) retryableFailureReason = sent.reason;
+        if (isRetryableChatPrePostFailure(sent.reason)) {
+          retryableFailureReason = sent.reason;
+          retryAfterAt = typeof sent.detail.retryAfter === "number" && Number.isFinite(sent.detail.retryAfter)
+            ? sent.detail.retryAfter
+            : null;
+        }
       }
       if (retryableFailureReason === null && dueChatTask !== undefined) {
         handledTaskIdentities.add(adsReminderTaskIdentity(dueChatTask));
       }
+    } else if (dueChatTask !== undefined) {
+      handledTaskIdentities.add(adsReminderTaskIdentity(dueChatTask));
     }
   }
   if (diagnostics.length > 0) await writeDiagnostics(environment, channelId, triggerId, now, diagnostics);
-  // A retryable failure keeps the claimed entry so ChannelObject's short retry backoff applies; the retry replans.
-  if (retryableFailureReason === null) await replanFromSchedule(scheduler, settings, freshSchedule, nowAtMs, breakOvers, {
-    ...(validatedScheduleGeneration === undefined ? {} : { generation: validatedScheduleGeneration }),
-    nextAdAt: freshSchedule.nextAdAt,
-    lastAdAt: freshSchedule.lastAdAt,
-  }, handledTaskIdentities);
 
   // Throwing (rather than just logging above) gets ChannelObject's alarm
   // dispatcher to retry this occurrence through its short prewarning-specific
@@ -626,8 +574,9 @@ export const processAdPrewarning = async (
   // check inside `decideAdPrewarning` above -- so retries stop by themselves
   // once the ad has actually started, with no separate attempt counter needed.
   if (retryableFailureReason !== null) {
-    throw new Error(`ad prewarning retryable failure: ${retryableFailureReason}`);
+    throw new AdPrewarningRetryError(retryableFailureReason, retryAfterAt);
   }
+  await reconcileAfterRun(scheduler, handledTaskIdentities);
 };
 
 export const isAdPrewarningTrigger = (subscriptionType: string): boolean =>

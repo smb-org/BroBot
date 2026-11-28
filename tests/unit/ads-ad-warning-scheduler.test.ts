@@ -32,14 +32,18 @@ describe("ad prewarning in the channel object", () => {
 
   const noNetwork: typeof fetch = () => { throw new Error("Es darf kein Twitch-Aufruf entstehen."); };
 
-  const schedulerStub = (): AdScheduler & { readonly scheduled: number[]; cleared: () => number } => {
-    const scheduled: number[] = [];
+  const schedulerStub = (): AdScheduler & { readonly reconciledScopes: (readonly string[] | undefined)[]; cleared: () => number } => {
+    const reconciledScopes: (readonly string[] | undefined)[] = [];
     let cleared = 0;
     return {
-      scheduled,
+      reconciledScopes,
       cleared: () => cleared,
-      schedule: (dueAtMs: number) => { scheduled.push(dueAtMs); return Promise.resolve(); },
       clear: () => { cleared += 1; return Promise.resolve(); },
+      reconcileAfterRun: (_handledTaskIdentities, grantedScopes) => {
+        reconciledScopes.push(grantedScopes);
+        if (grantedScopes?.length === 0) cleared += 1;
+        return Promise.resolve();
+      },
     };
   };
 
@@ -68,6 +72,7 @@ describe("ad prewarning in the channel object", () => {
 
     expect(idFromName).not.toHaveBeenCalled();
     expect(scheduler.cleared()).toBe(1);
+    expect(scheduler.reconciledScopes).toEqual([[]]);
 
     const rows = await database.prepare(
       "SELECT code FROM event_log WHERE channel_id = 'kanal-a' ORDER BY rowid",

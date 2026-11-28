@@ -3,6 +3,9 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   processAdPrewarning: vi.fn().mockResolvedValue(undefined),
+  AdPrewarningRetryError: class AdPrewarningRetryError extends Error {
+    constructor(message: string, readonly retryAfterAt: number | null = null) { super(message); }
+  },
   refreshAdPrewarningAlarm: vi.fn().mockResolvedValue(undefined),
   getAdSchedule: vi.fn(),
   getAppAccessToken: vi.fn(),

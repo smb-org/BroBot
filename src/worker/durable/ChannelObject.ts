@@ -21,7 +21,7 @@ import {
   realtimeRecipients,
 } from "../../realtime-contract";
 import { CHANNEL_ROLES, type ChannelRole, type EventCode } from "../../contracts/values";
-import { processAdPrewarning, type AdBreakOverAlarm } from "../ad-prewarning";
+import { AdPrewarningRetryError, processAdPrewarning, type AdBreakOverAlarm } from "../ad-prewarning";
 import {
   claimTestMessageSend as claimTestMessageSendInStorage,
   releaseTestMessageSend as releaseTestMessageSendInStorage,
@@ -4397,6 +4397,7 @@ export class ChannelObject extends DurableObject<Env> {
     grantedScopes?: readonly string[],
     asOf?: string,
     excludedTaskIdentities: ReadonlySet<string> = new Set(),
+    propagateError = false,
   ): Promise<void> {
     const channelId = this.ownChannelId();
     if (channelId === null) return;
@@ -4423,7 +4424,34 @@ export class ChannelObject extends DurableObject<Env> {
     } catch (error: unknown) {
       await this.ctx.storage.delete(AD_PREWARNING_RECONCILED_KEY);
       console.warn("Ad prewarning alarm reconciliation failed.", error);
+      if (propagateError) throw error;
     }
+  }
+
+  /** Reconciles the shared reminder alarm from the current cache and settings after an alarm run. */
+  public async reconcileAdPrewarningAfterRun(
+    handledTaskIdentities: readonly string[],
+    grantedScopes?: readonly string[],
+  ): Promise<void> {
+    await this.ensurePointRoundRecovery();
+    await this.withAdScheduleOperation(async () => {
+      const cache = await this.ctx.storage.get<CachedAdSchedule>(AD_SCHEDULE_CACHE_KEY);
+      const schedule: AdsSchedule = cache?.schedule ?? {
+        nextAdAt: null,
+        duration: null,
+        lastAdAt: null,
+        prerollFreeTime: null,
+        snoozeCount: null,
+        snoozeRefreshAt: null,
+      };
+      await this.reconcileAdPrewarning(
+        schedule,
+        grantedScopes,
+        new Date().toISOString(),
+        new Set(handledTaskIdentities),
+        true,
+      );
+    });
   }
 
   public async getCachedAdSchedule(): Promise<CachedAdSchedule | null> {
@@ -10648,7 +10676,17 @@ export class ChannelObject extends DurableObject<Env> {
         else await this.completeAlarmEntry(key, claimed);
       } catch (error: unknown) {
         console.error(`Alarm handler ${entry.handler} failed for ${key}.`, error);
-        await this.rescheduleFailedAlarm(key, claimed, registration.retryDelaysMs);
+        const retryAfterAt = error instanceof AdPrewarningRetryError &&
+          typeof error.retryAfterAt === "number" && Number.isFinite(error.retryAfterAt)
+          ? error.retryAfterAt
+          : null;
+        const nextAttemptAt = retryAfterAt === null
+          ? undefined
+          : Math.max(
+            Date.now() + alarmRetryDelay(registration.retryDelaysMs, claimed.failures ?? 0),
+            retryAfterAt,
+          );
+        await this.rescheduleFailedAlarm(key, claimed, registration.retryDelaysMs, nextAttemptAt);
       }
     }
     await this.scheduleEarliestAlarm();
@@ -10799,40 +10837,6 @@ export class ChannelObject extends DurableObject<Env> {
       .sort((left, right) => left - right)[0];
     await this.scheduleAlarmEntry(AD_PREWARNING_DEADLINE_KEY, AD_PREWARNING_HANDLER,
       breakOverDueAt === undefined ? dueAtMs : Math.min(dueAtMs, breakOverDueAt));
-  }
-
-  /** Reconciles an alarm only while the schedule observed by its caller is still current. */
-  public async reconcileAdPrewarningIfCurrent(
-    dueAtMs: number | null,
-    expectedGeneration: number,
-    expectedSchedule: {
-      nextAdAt: string | null;
-      lastAdAt: string | null;
-      handledTaskIdentities?: readonly string[];
-    },
-  ): Promise<boolean> {
-    await this.ensurePointRoundRecovery();
-    return await this.withAdScheduleOperation(async () => {
-      const [generation, cached] = await Promise.all([
-        this.ctx.storage.get<number>(AD_SCHEDULE_GENERATION_KEY),
-        this.ctx.storage.get<CachedAdSchedule>(AD_SCHEDULE_CACHE_KEY),
-      ]);
-      if ((generation ?? 0) !== expectedGeneration ||
-          (cached?.schedule.nextAdAt ?? null) !== expectedSchedule.nextAdAt ||
-          (cached?.schedule.lastAdAt ?? null) !== expectedSchedule.lastAdAt) return false;
-      if (expectedSchedule.handledTaskIdentities !== undefined && cached !== undefined) {
-        await this.reconcileAdPrewarning(
-          cached.schedule,
-          ["channel:read:ads"],
-          new Date().toISOString(),
-          new Set(expectedSchedule.handledTaskIdentities),
-        );
-        return true;
-      }
-      if (dueAtMs === null) await this.clearAdPrewarning();
-      else await this.scheduleAdPrewarning(dueAtMs);
-      return true;
-    });
   }
 
   public async clearAdPrewarning(): Promise<void> {
@@ -11661,11 +11665,9 @@ export class ChannelObject extends DurableObject<Env> {
       // Own scheduler instead of a stub: a stub to this same object would
       // be a self-call from within alarm() and would never return.
       {
-        schedule: async (dueAtMs) => { await this.scheduleAdPrewarning(dueAtMs); },
         clear: async () => { await this.clearAdPrewarning(); },
-        replanIfCurrent: async (dueAtMs, expected) => {
-          if (expected.generation === undefined) return false;
-          return await this.reconcileAdPrewarningIfCurrent(dueAtMs, expected.generation, expected);
+        reconcileAfterRun: async (handledTaskIdentities, grantedScopes) => {
+          await this.reconcileAdPrewarningAfterRun(handledTaskIdentities, grantedScopes);
         },
         readScheduleGeneration: () => this.getAdScheduleGeneration(),
         readSchedule: async () => (await this.getCachedAdSchedule())?.schedule ?? null,
@@ -11683,7 +11685,7 @@ export class ChannelObject extends DurableObject<Env> {
           // shared slot. Gating it the same way meant a timer or FAQ reply
           // that took the slot within the last 5s made this occurrence
           // "already_attempted" with no retry (see ad-prewarning.ts's
-          // isRetryablePrePostFailure, which deliberately excludes it).
+          // isRetryableChatPrePostFailure, which deliberately excludes it).
           const pruned = prunePrewarningClaims(claims, Date.now());
           pruned[key] = scheduledDueAtMs;
           await transaction.put(AD_PREWARNING_SEND_CLAIM_KEY, pruned);

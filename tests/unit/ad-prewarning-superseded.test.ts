@@ -56,10 +56,13 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockImplementationOnce(() => new Promise((resolve) => { resolveFetch = resolve; }));
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const scheduled: number[] = [];
+    const reconciled: Array<{ schedule: AdSchedule; handledTaskIdentities: readonly string[] }> = [];
     const scheduler: AdScheduler = {
-      schedule: (dueAtMs) => { scheduled.push(dueAtMs); return Promise.resolve(); },
       clear: () => Promise.resolve(),
+      reconcileAfterRun: (handledTaskIdentities) => {
+        reconciled.push({ schedule: currentSchedule, handledTaskIdentities });
+        return Promise.resolve();
+      },
       readScheduleGeneration: () => Promise.resolve(generation),
       readSchedule: () => Promise.resolve(currentSchedule),
       // Match the alarm adapter's old behavior: await the guarded save but
@@ -98,7 +101,7 @@ describe("ad prewarning schedule generations", () => {
     await processing;
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(scheduled).toEqual([Date.parse("2026-09-24T12:19:00.000Z")]);
+    expect(reconciled).toEqual([{ schedule: snoozed, handledTaskIdentities: [] }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);
@@ -131,10 +134,13 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: original });
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const scheduled: number[] = [];
+    const reconciled: Array<{ schedule: AdSchedule; handledTaskIdentities: readonly string[] }> = [];
     const scheduler: AdScheduler = {
-      schedule: (dueAtMs) => { scheduled.push(dueAtMs); return Promise.resolve(); },
       clear: () => Promise.resolve(),
+      reconcileAfterRun: (handledTaskIdentities) => {
+        reconciled.push({ schedule: snoozed, handledTaskIdentities });
+        return Promise.resolve();
+      },
       readScheduleGeneration: () => Promise.resolve(1),
       // The fetch-and-store step above already landed the original schedule
       // (matching generation, no race there). A snooze then completes in the
@@ -160,7 +166,7 @@ describe("ad prewarning schedule generations", () => {
     );
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(scheduled).toEqual([Date.parse("2026-09-24T12:19:00.000Z")]);
+    expect(reconciled).toEqual([{ schedule: snoozed, handledTaskIdentities: [] }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);
@@ -204,7 +210,6 @@ describe("ad prewarning schedule generations", () => {
       return { sent: true, truncated: false, reason: null, detail: {} };
     });
     const scheduler: AdScheduler = {
-      schedule: () => Promise.resolve(),
       clear: () => Promise.resolve(),
       readScheduleGeneration: () => Promise.resolve(1),
       readSchedule: () => Promise.resolve(schedule),

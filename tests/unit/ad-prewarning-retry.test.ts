@@ -89,7 +89,6 @@ describe("ad prewarning retry before chat POST", () => {
 
     let claimedDueAt: number | null = null;
     const scheduler: AdScheduler = {
-      schedule: () => Promise.resolve(),
       clear: () => Promise.resolve(),
       readScheduleGeneration: () => Promise.resolve(1),
       readSchedule: () => Promise.resolve(schedule),
@@ -162,7 +161,6 @@ describe("ad prewarning retry before chat POST", () => {
 
     let claimedDueAt: number | null = null;
     const scheduler: AdScheduler = {
-      schedule: () => Promise.resolve(),
       clear: () => Promise.resolve(),
       readScheduleGeneration: () => Promise.resolve(1),
       readSchedule: () => Promise.resolve(schedule),
