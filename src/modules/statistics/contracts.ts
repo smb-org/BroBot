@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import { MODULE_TEMPLATE_MINIMUM_TIERS } from "../contract";
-import { foldStatisticsWord } from "./domain";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS, foldStatisticsWord, normalizeStatisticsLogin } from "./domain";
 
 const statisticsWordCommandSchema = z.object({
   enabled: z.boolean().default(false),
@@ -10,6 +10,10 @@ const statisticsWordCommandSchema = z.object({
   userCooldownSeconds: z.number().int().min(0).max(3_600).default(30),
   minimumChatStatus: z.enum(MODULE_TEMPLATE_MINIMUM_TIERS).default("everyone"),
 }).prefault({});
+
+const statisticsExcludedLoginSchema = z.array(
+  z.string().transform(normalizeStatisticsLogin).pipe(z.string().regex(/^[a-z0-9_]{1,25}$/u, "invalid_login")),
+).max(100).transform((logins) => [...new Set(logins)]).default([...DEFAULT_STATISTICS_EXCLUDED_LOGINS]);
 
 export const statisticsSettingsSchema = z.object({
   wordCommand: statisticsWordCommandSchema,
@@ -27,6 +31,8 @@ export const statisticsSettingsSchema = z.object({
       }
       return [...byKey.values()];
     }),
+  excludedLogins: statisticsExcludedLoginSchema,
+  countWordsOncePerPerson: z.boolean().default(false),
 });
 
 export type StatisticsSettings = z.output<typeof statisticsSettingsSchema>;

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModuleAlarmContext, ModuleEvent, ModuleExecutionContext, ModuleTimelineEvent } from "../../src/modules/contract";
 import { statisticsModule } from "../../src/modules/statistics";
 import { statisticsSettingsSchema } from "../../src/modules/statistics/contracts";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS } from "../../src/modules/statistics/domain";
 import { processStatisticsEvent, reconcileStatisticsSchedule } from "../../src/modules/statistics/service";
 import { moduleChatCommandsForSettings } from "../../src/dashboard/module-how-to-play-model";
 import { insertChannel } from "./fixtures";
@@ -358,6 +359,8 @@ describe("statistics timeline intake", () => {
 
   it("defaults the word command off and exposes its configured token and minimum status in help", () => {
     const defaults = statisticsSettingsSchema.parse({});
+    expect(defaults.excludedLogins).toEqual([...DEFAULT_STATISTICS_EXCLUDED_LOGINS]);
+    expect(defaults.countWordsOncePerPerson).toBe(false);
     expect(defaults.wordCommand).toEqual({
       enabled: false,
       command: "!wort",
@@ -378,6 +381,16 @@ describe("statistics timeline intake", () => {
       syntax: "!frequenz <word>",
       minimumChatStatus: "subscriber",
     }]);
+  });
+
+  it("normalizes excluded Twitch logins, removes duplicates, and enforces the list limit", () => {
+    expect(statisticsSettingsSchema.parse({
+      excludedLogins: [" @Chat_Bot_One ", "CHAT_BOT_ONE", "viewer_anna"],
+    }).excludedLogins).toEqual(["chat_bot_one", "viewer_anna"]);
+    expect(statisticsSettingsSchema.safeParse({ excludedLogins: ["chat-bot-one"] }).success).toBe(false);
+    expect(statisticsSettingsSchema.parse({ excludedLogins: ["a".repeat(25)] }).excludedLogins).toEqual(["a".repeat(25)]);
+    expect(statisticsSettingsSchema.safeParse({ excludedLogins: ["a".repeat(26)] }).success).toBe(false);
+    expect(statisticsSettingsSchema.safeParse({ excludedLogins: Array.from({ length: 101 }, (_unused, index) => `viewer_${String(index)}`) }).success).toBe(false);
   });
 });
 
