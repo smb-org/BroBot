@@ -12,14 +12,14 @@ export type ModuleAlarmSendClaim = {
   welcomeOperationId?: string;
 };
 
-interface ClaimTransaction {
+export interface ModuleAlarmSendClaimTransaction {
   get(key: string): Promise<unknown>;
   put(key: string, value: unknown): Promise<void>;
 }
 
 export interface ClaimStorage {
   get(key: string): Promise<unknown>;
-  transaction<Result>(closure: (transaction: ClaimTransaction) => Promise<Result>): Promise<Result>;
+  transaction<Result>(closure: (transaction: ModuleAlarmSendClaimTransaction) => Promise<Result>): Promise<Result>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -74,20 +74,30 @@ export const finishModuleAlarmSend = async (
   await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
 });
 
-/** Records a known cooldown rejection with its retry time before its alarm is enqueued. */
+/** Records a known cooldown rejection with its retry time. */
 export const markModuleAlarmSendRateLimited = async (
   storage: ClaimStorage,
   occurrenceKey: string,
   now: number,
   retryAt: number,
-): Promise<void> => storage.transaction(async (transaction) => {
+): Promise<boolean> => storage.transaction((transaction) =>
+  markModuleAlarmSendRateLimitedInTransaction(transaction, occurrenceKey, now, retryAt));
+
+/** Records a cooldown claim inside a larger storage transaction. */
+export const markModuleAlarmSendRateLimitedInTransaction = async (
+  transaction: ModuleAlarmSendClaimTransaction,
+  occurrenceKey: string,
+  now: number,
+  retryAt: number,
+): Promise<boolean> => {
   const stored = await transaction.get(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY);
   const claims = isRecord(stored) ? stored : {};
   const current = claims[occurrenceKey];
-  if (!isRecord(current) || current.status !== "sending") return;
+  if (!isRecord(current) || (current.status !== "sending" && current.status !== "rate_limited")) return false;
   claims[occurrenceKey] = { status: "rate_limited", at: now, retryAt } satisfies ModuleAlarmSendClaim;
   await transaction.put(MODULE_ALARM_SEND_CLAIMS_STORAGE_KEY, claims);
-});
+  return true;
+};
 
 export const readModuleAlarmSendClaim = async (
   storage: ClaimStorage,

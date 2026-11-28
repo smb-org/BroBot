@@ -4,6 +4,7 @@ import { raidModule } from "../../src/modules/raid";
 import { RAID_ACTION_ALARM_HANDLER, type RaidAlarmPayload } from "../../src/modules/raid/alarm-contract";
 import { encryptJson, parseKeyRing } from "../../src/worker/auth/crypto";
 import { upsertBotIdentity } from "../../src/worker/db/bot-identity";
+import type { DispatchEnvironment } from "../../src/worker/dispatch";
 
 const mocks = vi.hoisted(() => ({
   processAdPrewarning: vi.fn().mockResolvedValue(undefined),
@@ -51,6 +52,7 @@ vi.mock("../../src/modules/chat_voting/result-delivery-reconciliation", () => ({
   reconcileLegacyChatVoteResultDeliveries: mocks.reconcileLegacyChatVoteResultDeliveries,
 }));
 
+import { dispatchEventSubNotification } from "../../src/worker/dispatch";
 import type {
   RealtimeEnvelope,
   RealtimeMessage,
@@ -1058,7 +1060,127 @@ describe("ChannelObject realtime path", () => {
       }
     });
 
-    it("sends at each deadline, retries a 429 once, drops a second 429, and skips offline work", async () => {
+    it("commits an immediate cooldown claim with its retry payload and alarm", async () => {
+      vi.useFakeTimers();
+      const start = Date.parse("2026-11-20T13:00:00.000Z");
+      vi.setSystemTime(start);
+      const channelId = "raid_immediate_atomic";
+      const triggerId = "raid-immediate-trigger";
+      const retryAt = start + 120_000;
+      const tokenKeys = JSON.stringify({
+        active: { id: "raid-immediate-key", key: Buffer.from(new Uint8Array(32).fill(31)).toString("base64url") },
+        retired: [],
+      });
+      try {
+        await database.prepare(
+          `INSERT INTO channels (channel_id, login, display_name, created_at, updated_at)
+           VALUES (?, ?, ?, '2026-09-18T00:00:00.000Z', '2026-09-18T00:00:00.000Z')`,
+        ).bind(channelId, channelId, channelId).run();
+        await database.prepare(
+          "INSERT INTO channel_modules (channel_id, module_id, enabled, settings) VALUES (?, 'raid', 1, ?)",
+        ).bind(channelId, JSON.stringify(raidModule.defaultSettings)).run();
+        await database.prepare(
+          "INSERT INTO channel_stream_state (channel_id, state, changed_at, source) VALUES (?, 'online', ?, 'eventsub')",
+        ).bind(channelId, new Date(start).toISOString()).run();
+        await upsertBotIdentity(database, {
+          id: 1,
+          userId: "fictional_brobot",
+          login: "brobot",
+          scopesJson: "[]",
+          accessTokenCiphertext: await encryptJson({ token: "fictional_bot_token" }, parseKeyRing(tokenKeys)),
+          refreshTokenCiphertext: "fictional_refresh_ciphertext",
+          expiresAt: new Date(start + 86_400_000).toISOString(),
+          createdAt: new Date(start).toISOString(),
+          updatedAt: new Date(start).toISOString(),
+        });
+
+        const object = objectFor([], database, new Map(), channelId);
+        (object as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
+        const claimKey = `raid:${triggerId}:shoutout`;
+        const retryKey = `${claimKey}:retry`;
+        const separateEnqueue = vi.spyOn(object, "scheduleModuleAlarm").mockRejectedValue(new Error("separate enqueue unavailable"));
+        mocks.getAppAccessToken.mockResolvedValue("fictional_app_token");
+        mocks.helixRequest
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 429,
+            reason: "rate_limited",
+            message: "Shoutout cooldown active",
+            body: { error: "Too Many Requests", status: 429, message: "Shoutout cooldown active" },
+          })
+          .mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            data: { data: [{ is_sent: true, message_id: "welcome-1" }] },
+          });
+        const environment = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+          CHANNEL: { idFromName: () => channelId, get: () => object },
+        } as unknown as DispatchEnvironment;
+        await dispatchEventSubNotification(environment, {
+          channelId,
+          subscriptionType: "channel.raid",
+          subscriptionVariant: "incoming",
+          triggerId,
+          payload: {
+            from_broadcaster_user_id: "source-immediate",
+            from_broadcaster_user_login: "kind_raider",
+            from_broadcaster_user_name: "Kind Raider",
+            to_broadcaster_user_id: channelId,
+            viewers: 8,
+          },
+          receivedAt: new Date(start).toISOString(),
+        }, vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 204 })), [raidModule]);
+
+        expect(separateEnqueue).not.toHaveBeenCalled();
+        const values = storageOf(object).values;
+        expect(values.get("module_alarm:send_claims")).toMatchObject({
+          [`raid:shoutout:${claimKey}`]: { status: "rate_limited", retryAt },
+        });
+        expect(values.get(`module:raid:storage:action:${retryKey}`)).toEqual({
+          triggerId,
+          action: { kind: "shoutout", targetChannelId: "source-immediate", targetLogin: "kind_raider" },
+          retried: true,
+        });
+        expect(values.get("channel:alarm_schedule")).toMatchObject({
+          [`module:raid:${retryKey}`]: { deadline: retryAt, handler: "module:raid:actions" },
+        });
+
+        const restarted = objectFor([], database, values, channelId);
+        (restarted as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
+        mocks.helixRequest.mockResolvedValueOnce({ ok: true, status: 204, data: {} });
+        vi.setSystemTime(retryAt);
+        await restarted.alarm();
+
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(3);
+        expect(mocks.helixRequest.mock.calls[0]?.[0]).toMatchObject({
+          method: "POST",
+          query: { to_broadcaster_id: "source-immediate" },
+        });
+        expect(mocks.helixRequest.mock.calls[2]?.[0]).toMatchObject({
+          method: "POST",
+          query: { to_broadcaster_id: "source-immediate" },
+        });
+        expect(values.has(`module:raid:storage:action:${retryKey}`)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("recovers the retry after restart and token failure, drops a second 429, and skips offline work", async () => {
       vi.useFakeTimers();
       const start = Date.parse("2026-11-20T12:00:00.000Z");
       vi.setSystemTime(start);
@@ -1131,18 +1253,6 @@ describe("ChannelObject realtime path", () => {
         await scheduleAction(welcomeKey, welcomePayload, start + 10_000);
         await scheduleAction(shoutoutKey, shoutoutPayload, start + 20_000);
         const retryKey = `${shoutoutKey}:retry`;
-        const scheduler = object as unknown as {
-          scheduleAlarmEntry: (...args: [string, string, number, ...unknown[]]) => Promise<void>;
-        };
-        const scheduleAlarmEntry = scheduler.scheduleAlarmEntry.bind(object);
-        let failRetryEnqueue = true;
-        vi.spyOn(scheduler, "scheduleAlarmEntry").mockImplementation(async (...args) => {
-          if (failRetryEnqueue && args[0] === `module:raid:${retryKey}`) {
-            failRetryEnqueue = false;
-            throw new Error("alarm enqueue unavailable");
-          }
-          await scheduleAlarmEntry(...args);
-        });
 
         await object.alarm();
         expect(mocks.helixRequest).not.toHaveBeenCalled();
@@ -1154,24 +1264,43 @@ describe("ChannelObject realtime path", () => {
         });
         vi.setSystemTime(start + 20_000);
         await object.alarm();
-        const retryStorageKey = `module:raid:${retryKey}`;
-        let alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
-        expect(alarmTableAfter429[retryStorageKey]).toBeUndefined();
+        const retryAlarmStorageKey = `module:raid:${retryKey}`;
+        const retryPayloadStorageKey = `module:raid:storage:action:${retryKey}`;
+        const alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
+        expect(alarmTableAfter429[retryAlarmStorageKey]?.deadline).toBe(start + 140_000);
+        expect(storageOf(object).values.get(retryPayloadStorageKey)).toEqual({ ...shoutoutPayload, retried: true });
         expect(mocks.helixRequest).toHaveBeenCalledTimes(2);
 
-        // The failed enqueue leaves the original job and its durable cooldown claim available to a rerun.
+        // A new DO instance sees the committed retry job without rerunning the original POST.
+        const restarted = objectFor([], database, storageOf(object).values, channelId);
+        (restarted as unknown as { env: Env }).env = {
+          DB: database,
+          TWITCH_CLIENT_ID: "fictional_client_id",
+          TWITCH_CLIENT_SECRET: "fictional_client_secret",
+          TOKEN_ENCRYPTION_KEYS: tokenKeys,
+        } as Env;
         vi.setSystemTime(start + 80_000);
-        await object.alarm();
-        alarmTableAfter429 = storageOf(object).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
-        expect(alarmTableAfter429[`module:raid:${retryKey}`]?.deadline).toBe(start + 140_000);
+        await restarted.alarm();
         expect(mocks.helixRequest).toHaveBeenCalledTimes(2);
 
+        mocks.getAppAccessToken.mockRejectedValueOnce(new Error("Application token unavailable"));
         vi.setSystemTime(start + 140_000);
-        await object.alarm();
+        await restarted.alarm();
+        const alarmTableAfterTokenFailure = storageOf(restarted).values.get("channel:alarm_schedule") as Record<string, { deadline: number }>;
+        expect(alarmTableAfterTokenFailure[retryAlarmStorageKey]?.deadline).toBe(start + 200_000);
+        expect(storageOf(restarted).values.get(retryPayloadStorageKey)).toEqual({ ...shoutoutPayload, retried: true });
+        const failedDuringRecovery = await database.prepare(
+          "SELECT 1 AS present FROM event_log WHERE channel_id = ? AND trigger_id = ? AND code = 'host.shoutout.failed'",
+        ).bind(channelId, triggerId).first<{ present: number }>();
+        expect(failedDuringRecovery).toBeNull();
+        expect(mocks.helixRequest).toHaveBeenCalledTimes(2);
+
+        vi.setSystemTime(start + 200_000);
+        await restarted.alarm();
         expect(mocks.helixRequest).toHaveBeenCalledTimes(3);
         const retryPayload: RaidAlarmPayload = { ...shoutoutPayload, retried: true };
-        await object.writeModuleStorageValue("raid", `action:${retryKey}`, retryPayload);
-        await object.runModuleAlarm("raid", RAID_ACTION_ALARM_HANDLER, retryKey);
+        await restarted.writeModuleStorageValue("raid", `action:${retryKey}`, retryPayload);
+        await restarted.runModuleAlarm("raid", RAID_ACTION_ALARM_HANDLER, retryKey);
         expect(mocks.helixRequest).toHaveBeenCalledTimes(3);
 
         const droppedTriggerId = "raid-worker-drop";

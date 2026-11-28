@@ -50,7 +50,7 @@ import { pointsSettingsReadSchema } from "../modules/points/contracts";
 import { appendPointWelcome, type PendingPointWelcome } from "./point-welcome";
 import { fetchTwitchUsersById } from "./twitch/user-resolution";
 import { createModuleActionExecutionContext } from "./module-action-context";
-import { RAID_ACTION_ALARM_HANDLER, RAID_SHOUTOUT_RETRY_DELAY_MS, type RaidAlarmPayload } from "../modules/raid/alarm-contract";
+import { RAID_SHOUTOUT_RETRY_DELAY_MS } from "../modules/raid/alarm-contract";
 
 export interface DispatchEnvironment {
   DB: D1Database;
@@ -445,40 +445,6 @@ const commandRouteMatchesModule = (
     configured.some((name) => name.toLowerCase() === commandName);
 };
 
-const scheduleRaidShoutoutRetry = async (
-  environment: DispatchEnvironment,
-  channelId: string,
-  triggerId: string | undefined,
-  targetChannelId: string,
-  targetLogin: string | undefined,
-  retryAt: number,
-): Promise<boolean> => {
-  if (environment.CHANNEL === undefined || triggerId === undefined || triggerId.trim().length === 0) return false;
-  const alarmKey = `raid:${triggerId}:shoutout:retry`;
-  const action: Extract<ModuleAction, { kind: "shoutout" }> = targetLogin === undefined
-    ? { kind: "shoutout", targetChannelId }
-    : { kind: "shoutout", targetChannelId, targetLogin };
-  const payload: RaidAlarmPayload = { triggerId, action, retried: true };
-  const object = environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId));
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await object.writeModuleStorageValue("raid", `action:${alarmKey}`, payload);
-      await object.scheduleModuleAlarm(
-        "raid",
-        RAID_ACTION_ALARM_HANDLER,
-        alarmKey,
-        retryAt,
-        undefined,
-        null,
-      );
-      return true;
-    } catch {
-      // Immediate dispatch has no original alarm to rerun if its first enqueue fails.
-    }
-  }
-  return false;
-};
-
 // The `ursache`/`typ`/`meldung` detail keys below stay: they land in
 // event_log.detail_json (a wire/stored shape), and this file lives outside
 // `src/modules`, so the frozen detailKeys() test in
@@ -738,19 +704,16 @@ const runActions = async (
         const claimBeforePost = raidObject === undefined || raidAlarmKey === undefined
           ? undefined
           : async (): Promise<boolean> => {
-            raidClaim = await raidObject.claimRaidShoutout(raidAlarmKey);
+            raidClaim = await raidObject.claimRaidShoutout(raidAlarmKey, triggerId === undefined ? undefined : {
+              triggerId,
+              targetChannelId,
+              ...(targetLogin === undefined ? {} : { targetLogin }),
+              retried: false,
+            });
             return raidClaim.claimed;
           };
         const result = await sendShoutout(environment, channelId, targetChannelId, fetcher, claimBeforePost);
         if (raidClaim !== undefined && "reason" in raidClaim && raidClaim.reason === "rate_limited") {
-          await scheduleRaidShoutoutRetry(
-            environment,
-            channelId,
-            triggerId,
-            targetChannelId,
-            targetLogin,
-            raidClaim.retryAt,
-          );
           continue;
         }
         if (raidClaim !== undefined && !raidClaim.claimed) continue;
@@ -761,19 +724,18 @@ const runActions = async (
           }
           diagnostics.push({ code: "host.shoutout.sent" satisfies EventCode, detail: successDetail });
         } else if (module.id === "raid" && result.reason === "rate_limited" && raidClaim?.claimed === true &&
-            raidAlarmKey !== undefined && raidObject !== undefined) {
+            raidAlarmKey !== undefined && raidObject !== undefined && triggerId !== undefined) {
           const retryAt = Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
-          await raidObject.finishRaidShoutoutClaim(raidAlarmKey, { kind: "rate_limited", retryAt });
-          await scheduleRaidShoutoutRetry(environment, channelId, triggerId, targetChannelId, targetLogin, retryAt);
-          continue;
-        } else if (module.id === "raid" && result.reason === "rate_limited" && raidClaim === undefined && await scheduleRaidShoutoutRetry(
-          environment,
-          channelId,
-          triggerId,
-          targetChannelId,
-          targetLogin,
-          Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS,
-        )) {
+          await raidObject.finishRaidShoutoutClaim(raidAlarmKey, {
+            kind: "rate_limited",
+            retryAt,
+            retry: {
+              triggerId,
+              targetChannelId,
+              ...(targetLogin === undefined ? {} : { targetLogin }),
+              retried: false,
+            },
+          });
           continue;
         } else {
           diagnostics.push({ code: "host.shoutout.failed" satisfies EventCode, detail: { cause: result.reason, ...result.detail } });

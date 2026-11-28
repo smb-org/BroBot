@@ -65,7 +65,7 @@ describe("module alarm send claims", () => {
     const retryAt = 10_000 + 120_000;
 
     expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_000, undefined, { automated: false })).toBe(true);
-    await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt);
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt)).toBe(true);
 
     expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toEqual({
       status: "rate_limited",
@@ -73,6 +73,9 @@ describe("module alarm send claims", () => {
       retryAt,
     });
     expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_002, undefined, { automated: false })).toBe(false);
+
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_003, retryAt + 60_000)).toBe(true);
+    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toMatchObject({ retryAt: retryAt + 60_000 });
   });
 
   it("claims eight direct replies without spending the automated allowance and never reclaims them", async () => {

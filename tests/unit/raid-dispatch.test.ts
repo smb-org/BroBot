@@ -115,16 +115,7 @@ describe("Raid dispatch", () => {
         }, 429))
         .mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ is_sent: true, message_id: "chat-1" }] }), { status: 200 }));
       const writeModuleStorageValue = vi.fn().mockResolvedValue(undefined);
-      const scheduleModuleAlarm = vi.fn<(
-        moduleId: string,
-        handlerKey: string,
-        alarmKey: string,
-        deadline: number,
-        ownerRevision?: number,
-        streamGeneration?: number | null,
-      ) => Promise<void>>()
-        .mockRejectedValueOnce(new Error("alarm enqueue unavailable"))
-        .mockResolvedValue(undefined);
+      const scheduleModuleAlarm = vi.fn().mockRejectedValue(new Error("separate enqueue unavailable"));
       const claimAutomatedChatOutput = vi.fn().mockResolvedValue(true);
       const claimRaidShoutout = vi.fn().mockResolvedValue({ claimed: true });
       const finishRaidShoutoutClaim = vi.fn().mockResolvedValue(undefined);
@@ -161,28 +152,29 @@ describe("Raid dispatch", () => {
       }, fetcher, [raidModule]);
 
       expect(fetcher).toHaveBeenCalledTimes(2);
-      expect(claimRaidShoutout).toHaveBeenCalledWith("raid:raid-trigger:shoutout");
+      expect(claimRaidShoutout).toHaveBeenCalledWith("raid:raid-trigger:shoutout", {
+        triggerId: "raid-trigger",
+        targetChannelId: "quelle-1",
+        targetLogin: "quelle",
+        retried: false,
+      });
       expect(finishRaidShoutoutClaim).toHaveBeenCalledWith(
         "raid:raid-trigger:shoutout",
-        expect.objectContaining({ kind: "rate_limited", retryAt: expect.any(Number) as number }),
+        expect.objectContaining({
+          kind: "rate_limited",
+          retryAt: expect.any(Number) as number,
+          retry: {
+            triggerId: "raid-trigger",
+            targetChannelId: "quelle-1",
+            targetLogin: "quelle",
+            retried: false,
+          },
+        }),
       );
-      expect(writeModuleStorageValue).toHaveBeenCalledWith("raid", "action:raid:raid-trigger:shoutout:retry", expect.objectContaining({
-        triggerId: "raid-trigger",
-        action: { kind: "shoutout", targetChannelId: "quelle-1", targetLogin: "quelle" },
-        retried: true,
-      }));
-      expect(scheduleModuleAlarm).toHaveBeenCalledWith(
-        "raid",
-        "actions",
-        "raid:raid-trigger:shoutout:retry",
-        expect.any(Number),
-        undefined,
-        null,
-      );
-      expect(scheduleModuleAlarm).toHaveBeenCalledTimes(2);
-      const scheduledAt = scheduleModuleAlarm.mock.calls[0]?.[3];
-      expect(typeof scheduledAt).toBe("number");
-      expect(scheduledAt).toBeGreaterThanOrEqual(scheduleStartedAt + 120_000);
+      expect(writeModuleStorageValue).not.toHaveBeenCalled();
+      expect(scheduleModuleAlarm).not.toHaveBeenCalled();
+      expect((finishRaidShoutoutClaim.mock.calls[0]?.[1] as { retryAt: number }).retryAt)
+        .toBeGreaterThanOrEqual(scheduleStartedAt + 120_000);
       const rows = await database.prepare("SELECT code, detail_json FROM event_log ORDER BY rowid").all<{ code: string; detail_json: string }>();
       expect(rows.results.map((row) => row.code)).toEqual(["raid.shoutout", "host.chat.sent"]);
       expect(jsonRecord(rows.results[1]?.detail_json ?? "{}").text).toBe("Willkommen {legacy_token} quelle");

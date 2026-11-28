@@ -919,7 +919,11 @@ export interface ModuleAlarmContext {
   writeModuleAudit?: WriteModuleAudit;
   DB: D1Database;
   /** Sends a shoutout through the host-authenticated Helix integration. */
-  sendShoutout?: (targetChannelId: string, idempotencyKey: string) => Promise<{
+  sendShoutout?: (
+    targetChannelId: string,
+    idempotencyKey: string,
+    retry?: { triggerId: string; targetLogin?: string; retried: boolean },
+  ) => Promise<{
     sent: boolean;
     reason: string | null;
     detail: Readonly<Record<string, string | number | boolean | null>>;

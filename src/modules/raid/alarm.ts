@@ -1,6 +1,6 @@
 import type { EventCode } from "../../contracts/values";
 import type { ModuleAlarmContext, ModuleDiagnostic } from "../contract";
-import { RAID_SHOUTOUT_RETRY_DELAY_MS, type RaidAlarmAction, type RaidAlarmPayload } from "./alarm-contract";
+import type { RaidAlarmAction, RaidAlarmPayload } from "./alarm-contract";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -89,21 +89,26 @@ const sendShoutout = async (
   payload: RaidAlarmPayload,
   action: Extract<RaidAlarmAction, { kind: "shoutout" }>,
   alarmKey: string,
-): Promise<void> => {
+): Promise<boolean> => {
   const result = context.sendShoutout === undefined
     ? { sent: false, reason: "twitch_error", detail: { to: action.targetChannelId } }
-    : await context.sendShoutout(action.targetChannelId, alarmKey);
-  if (result.reason === "already_attempted") return;
+    : await context.sendShoutout(action.targetChannelId, alarmKey, {
+      triggerId: payload.triggerId,
+      ...(action.targetLogin === undefined ? {} : { targetLogin: action.targetLogin }),
+      retried: payload.retried,
+    });
+  if (result.reason === "retry_pending") return false;
+  if (result.reason === "already_attempted") return true;
   if (result.reason === "module_disabled" || result.reason === "stream_offline") {
     await writeDiagnostic(context, payload.triggerId, skippedDiagnostic(result.reason, "shoutout"));
-    return;
+    return true;
   }
   if (result.reason === "channel_paused" || result.reason === "channel_muted") {
     await writeDiagnostic(context, payload.triggerId, {
       code: "host.action.suppressed" satisfies EventCode,
       detail: { action: "shoutout", reason: result.reason },
     });
-    return;
+    return true;
   }
   const detail = {
     ...result.detail,
@@ -114,17 +119,11 @@ const sendShoutout = async (
       code: "host.shoutout.sent" satisfies EventCode,
       detail,
     });
-    return;
+    return true;
   }
 
-  if (result.reason === "rate_limited" && !payload.retried) {
-    const retryKey = `${alarmKey}:retry`;
-    const retryPayload: RaidAlarmPayload = { ...payload, retried: true };
-    const retryAt = result.retryAt ?? Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
-    await context.storage.put(`action:${retryKey}`, retryPayload);
-    await context.schedule(retryKey, retryAt, undefined, null);
-    return;
-  }
+  // The host records a first cooldown rejection and its retry job atomically with the claim.
+  if (result.reason === "rate_limited" && !payload.retried) return true;
 
   await writeDiagnostic(context, payload.triggerId, {
     code: "host.shoutout.failed" satisfies EventCode,
@@ -134,6 +133,7 @@ const sendShoutout = async (
       ...(payload.retried ? { retried: true } : {}),
     },
   });
+  return true;
 };
 
 export const handleRaidAlarm = async (
@@ -187,6 +187,7 @@ export const handleRaidAlarm = async (
     return;
   }
 
-  await sendShoutout(context, payload, payload.action, alarmKey);
-  await context.storage.delete(storageKey);
+  if (await sendShoutout(context, payload, payload.action, alarmKey)) {
+    await context.storage.delete(storageKey);
+  }
 };

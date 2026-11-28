@@ -156,7 +156,11 @@ describe("Raid action alarm", () => {
     try {
       await handleRaidAlarm(context, alarmKey);
 
-      expect(sendShoutout).toHaveBeenCalledWith(TARGET_ID, alarmKey);
+      expect(sendShoutout).toHaveBeenCalledWith(TARGET_ID, alarmKey, {
+        triggerId: TRIGGER_ID,
+        targetLogin: SOURCE_LOGIN,
+        retried: false,
+      });
       expect(sendShoutout).toHaveBeenCalledTimes(1);
       expect(diagnostics).toContainEqual(expect.objectContaining({
         triggerId: TRIGGER_ID,
@@ -226,78 +230,54 @@ describe("Raid action alarm", () => {
     }
   });
 
-  it("retries a cooldown rejection once after 120 seconds and records success", async () => {
-    vi.useFakeTimers();
-    const attemptTime = Date.parse("2026-10-01T10:00:00.000Z");
-    vi.setSystemTime(attemptTime);
+  it("delegates a first cooldown retry to the host claim transaction", async () => {
     const alarmKey = `raid:${TRIGGER_ID}:shoutout`;
-    const sendShoutout = vi.fn()
-      .mockResolvedValueOnce({ sent: false, reason: "rate_limited", detail: { from: "kanal-a", to: TARGET_ID } })
-      .mockResolvedValueOnce({ sent: true, reason: null, detail: { from: "kanal-a", to: TARGET_ID } });
+    const sendShoutout = vi.fn().mockResolvedValue({
+      sent: false,
+      reason: "rate_limited",
+      retryAt: Date.now() + 120_000,
+      detail: { from: "kanal-a", to: TARGET_ID },
+    });
     const { context, database, diagnostics, values } = await makeAlarmContext({ [alarmKey]: shoutoutPayload() }, { sendShoutout });
     try {
       await handleRaidAlarm(context, alarmKey);
-      const retryKey = `${alarmKey}:retry`;
 
-      expect(context.schedule).toHaveBeenCalledWith(retryKey, attemptTime + 120_000, undefined, null);
-      expect(values.get(alarmStorageKey(retryKey))).toEqual(shoutoutPayload(true));
-      await handleRaidAlarm(context, retryKey);
-
-      expect(sendShoutout).toHaveBeenCalledTimes(2);
-      expect(diagnostics).toContainEqual(expect.objectContaining({
+      expect(sendShoutout).toHaveBeenCalledWith(TARGET_ID, alarmKey, {
         triggerId: TRIGGER_ID,
-        entries: [{ code: "host.shoutout.sent", detail: { from: "kanal-a", to: TARGET_ID, toLogin: SOURCE_LOGIN } }],
-      }));
+        targetLogin: SOURCE_LOGIN,
+        retried: false,
+      });
+      expect(context.schedule).not.toHaveBeenCalled();
+      expect(diagnostics).toEqual([]);
+      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
     } finally {
       database.close();
     }
   });
 
-  it("recovers a persisted cooldown after an enqueue failure without posting again", async () => {
-    vi.useFakeTimers();
-    const attemptTime = Date.parse("2026-10-01T10:00:00.000Z");
-    const retryAt = attemptTime + 120_000;
-    vi.setSystemTime(attemptTime);
-    const alarmKey = `raid:${TRIGGER_ID}:shoutout`;
-    const retryKey = `${alarmKey}:retry`;
-    const values = new Map<string, unknown>([[alarmStorageKey(alarmKey), shoutoutPayload()]]);
-    let cooldownClaimPersisted = false;
-    let postCount = 0;
-    const detail = { from: "kanal-a", to: TARGET_ID };
-    const sendShoutout = vi.fn((_target: string, key: string) => {
-      if (key === alarmKey && !cooldownClaimPersisted) {
-        postCount += 1;
-        cooldownClaimPersisted = true;
-        return Promise.resolve({ sent: false, reason: "rate_limited", retryAt, detail });
-      }
-      if (key === alarmKey) {
-        return Promise.resolve({ sent: false, reason: "rate_limited", retryAt, detail });
-      }
-      postCount += 1;
-      return Promise.resolve({ sent: true, reason: null, detail });
+  it("keeps a host-preserved retry payload when the retry is not ready", async () => {
+    const alarmKey = `raid:${TRIGGER_ID}:shoutout:retry`;
+    const values = new Map<string, unknown>([[alarmStorageKey(alarmKey), shoutoutPayload(true)]]);
+    const sendShoutout = vi.fn().mockResolvedValue({
+      sent: false,
+      reason: "retry_pending",
+      retryAt: Date.now() + 60_000,
+      detail: { from: "kanal-a", to: TARGET_ID },
     });
-    const failedSchedule = vi.fn<ModuleAlarmContext["schedule"]>()
-      .mockRejectedValueOnce(new Error("alarm queue unavailable"))
-      .mockResolvedValue(undefined);
-    const first = await makeAlarmContext({}, { values, sendShoutout, schedule: failedSchedule });
-    const recoveredSchedule = vi.fn<ModuleAlarmContext["schedule"]>().mockResolvedValue(undefined);
-    const restarted = await makeAlarmContext({}, { values, sendShoutout, schedule: recoveredSchedule });
+    const { context, database, diagnostics } = await makeAlarmContext({}, { values, sendShoutout });
     try {
-      await expect(handleRaidAlarm(first.context, alarmKey)).rejects.toThrow("alarm queue unavailable");
+      await handleRaidAlarm(context, alarmKey);
+
+      expect(sendShoutout).toHaveBeenCalledWith(TARGET_ID, alarmKey, {
+        triggerId: TRIGGER_ID,
+        targetLogin: SOURCE_LOGIN,
+        retried: true,
+      });
+      expect(context.schedule).not.toHaveBeenCalled();
+      expect(diagnostics).toEqual([]);
       expect(values.has(alarmStorageKey(alarmKey))).toBe(true);
-      expect(values.get(alarmStorageKey(retryKey))).toEqual(shoutoutPayload(true));
-
-      await handleRaidAlarm(restarted.context, alarmKey);
-      expect(postCount).toBe(1);
-      expect(recoveredSchedule).toHaveBeenCalledWith(retryKey, retryAt, undefined, null);
-      expect(values.has(alarmStorageKey(alarmKey))).toBe(false);
-
-      await handleRaidAlarm(restarted.context, retryKey);
-      expect(postCount).toBe(2);
-      expect(values.has(alarmStorageKey(retryKey))).toBe(false);
     } finally {
-      first.database.close();
-      restarted.database.close();
+      database.close();
     }
   });
 
