@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { EVENT_CODES } from "../../src/contracts/values";
-import { eventTexts, eventToneEntries } from "../../src/dashboard/locale";
+import { eventText, eventTexts, eventToneEntries } from "../../src/dashboard/locale";
 
 /**
  * `EVENT_CODES` is the closed union `event_log.code` is written from --
@@ -27,6 +27,14 @@ describe("event codes", () => {
       expect(entry.word.de.length, code).toBeGreaterThan(0);
       expect(entry.word.en.length, code).toBeGreaterThan(0);
     }
+  });
+
+  it("renders the slot payout lock in both languages with a warning tone", () => {
+    const code = "emote_slots.payout_rate_locked";
+    expect(eventText(code, { current: 125 }, "de")).toBe("Slot gesperrt: Die Auszahlungsquote liegt über 100 % (aktuell 125 %). Einstellungen anpassen.");
+    expect(eventText(code, { current: 125 }, "en")).toBe("Slot locked: the payout rate is above 100 % (currently 125 %). Adjust the settings.");
+    expect(eventText(code, {}, "en")).toBe("Slot locked: the payout rate is above 100 %. Adjust the settings.");
+    expect(eventToneEntries[code].tone).toBe("warning");
   });
 
   it("labels cache-only template values that will resolve live when sent", () => {

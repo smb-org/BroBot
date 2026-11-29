@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createCsrfToken } from "../../src/worker/auth/csrf";
@@ -55,7 +55,24 @@ beforeAll(async () => {
   }
 });
 
-afterEach(() => vi.unstubAllGlobals());
+const discordChannelsToSettle = new Set<string>();
+
+const settleDiscordChannel = async (channelId: string): Promise<void> => {
+  const stub = workerEnvironment.CHANNEL.get(workerEnvironment.CHANNEL.idFromName(channelId));
+  await runDurableObjectAlarm(stub);
+  // An alarm already consumed by the runtime completes before this RPC runs.
+  await stub.discordChannelState();
+};
+
+// Best-effort cleanup only, not a completion barrier: a reconcile the runtime already started can outlive it.
+afterEach(async () => {
+  try {
+    for (const channelId of discordChannelsToSettle) await settleDiscordChannel(channelId);
+  } finally {
+    discordChannelsToSettle.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 const insertChannel = async (channelId: string): Promise<void> => {
   const now = new Date().toISOString();
@@ -87,6 +104,19 @@ const insertDiscordGrant = (state: DurableObjectState, guildId: string, discordU
     twitchUserId,
   );
 };
+
+const discordFetchStub = (
+  discordUserId: string,
+  roleId: string,
+  recordRequest?: (method: string, url: string) => void,
+): typeof fetch => vi.fn<typeof fetch>((input, init) => {
+  const method = input instanceof Request ? input.method : init?.method ?? "GET";
+  const url = input instanceof Request ? input.url : String(input);
+  recordRequest?.(method, url);
+  return Promise.resolve(method === "DELETE"
+    ? new Response(null, { status: 204 })
+    : Response.json({ user: { id: discordUserId }, roles: [roleId], joined_at: "2026-11-20T18:30:00.000000+00:00" }));
+});
 
 const authenticatedRequestFactory = async (
   channelId: string,
@@ -234,13 +264,8 @@ describe("module activation schedule RPCs", () => {
     await runInDurableObject(stub, (_instance, state) => { insertDiscordGrant(state, guildId, discordUserId, twitchUserId, roleId); });
 
     const methods: string[] = [];
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, init) => {
-      const method = input instanceof Request ? input.method : init?.method ?? "GET";
-      methods.push(method);
-      return Promise.resolve(method === "DELETE"
-        ? new Response(null, { status: 204 })
-        : Response.json({ user: { id: discordUserId }, roles: [roleId], joined_at: "2026-11-20T18:30:00.000000+00:00" }));
-    }));
+    vi.stubGlobal("fetch", discordFetchStub(discordUserId, roleId, (method) => { methods.push(method); }));
+    discordChannelsToSettle.add(channelId);
 
     let signalBodyRead!: () => void;
     let releaseBody!: () => void;
@@ -307,13 +332,11 @@ describe("module activation schedule RPCs", () => {
       insertDiscordGrant(state, guildId, discordUserId, twitchUserId, roleId);
     });
 
-    const methods: string[] = [];
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, init) => {
-      const method = input instanceof Request ? input.method : init?.method ?? "GET";
-      methods.push(method);
-      return Promise.resolve(method === "DELETE"
-        ? new Response(null, { status: 204 })
-        : Response.json({ user: { id: discordUserId }, roles: [roleId], joined_at: "2026-11-20T18:30:00.000000+00:00" }));
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", discordFetchStub(discordUserId, roleId, (method, url) => {
+      // Ignore other tests' background guild traffic; a guild-less call still counts.
+      if (url.includes("/guilds/") && !url.includes(`/guilds/${guildId}/`)) return;
+      requests.push(`${method} ${url}`);
     }));
 
     let signalBodyRead!: () => void;
@@ -354,7 +377,7 @@ describe("module activation schedule RPCs", () => {
     await expect(database.prepare(
       "SELECT guild_id, connected_at FROM discord_guilds WHERE channel_id = ?",
     ).bind(channelId).first()).resolves.toEqual({ guild_id: guildId, connected_at: connectedAt });
-    expect(methods).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   it("fences an empty Discord teardown canceled before its disable request resumes", async () => {
@@ -375,6 +398,8 @@ describe("module activation schedule RPCs", () => {
     ).bind(channelId, guildId, connectedAt, `user-${channelId}`).run();
     const stub = workerEnvironment.CHANNEL.get(workerEnvironment.CHANNEL.idFromName(channelId));
     await stub.discordChannelState();
+    vi.stubGlobal("fetch", discordFetchStub(discordUserId, roleId));
+    discordChannelsToSettle.add(channelId);
 
     let signalBeginReturned!: () => void;
     let releaseBegin!: () => void;

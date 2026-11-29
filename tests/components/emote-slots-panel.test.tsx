@@ -129,39 +129,81 @@ describe("emote slot settings controls", () => {
     expect(screen.getAllByText(copy.messageOff)).toHaveLength(1);
   });
 
-  it("normalizes a cleared multiplier when its row becomes the jackpot (protects=selecting a row with an invalid hidden multiplier leaves a valid draft; fails_when=the hidden triple stays empty and keeps the settings invalid; no_claim=save button rendering)", () => {
+  it("shows legendary uniqueness validation and keeps invalid tables unsaveable", async () => {
     const base = emoteSlotDefaultSettingsForLanguage("de");
     const copy = emoteSlotsCatalog.de.panel;
     const first = base.symbols[0]?.name ?? "";
-    const second = base.symbols[1]?.name ?? "";
     function Harness() {
       const [symbols, setSymbols] = useState(base.symbols);
+      const settings = { ...base, symbols };
       return <UiProvider>
-        <SlotReelTable settings={{ ...base, symbols }} value={symbols} onChange={(next) => { setSymbols(next as typeof symbols); }}
+        <SlotReelTable settings={settings} value={symbols} onChange={(next) => { setSymbols(next as typeof symbols); }}
           disabled={false} readOnly={false} label="Reels" context={{ channelId: "slot_component_demo", language: "de", lastTouchedField: "symbols" }} />
-        <output data-testid="valid">{String(emoteSlotSettingsSchema.safeParse({ ...base, symbols }).success)}</output>
+        <output data-testid="valid">{String(emoteSlotSettingsSchema.safeParse(settings).success)}</output>
       </UiProvider>;
     }
     stubEmoteList();
     render(<Harness />);
-    fireEvent.change(screen.getByRole("spinbutton", { name: copy.tripleAria.replace("{name}", first) }), { target: { value: "" } });
-    expect(screen.getByTestId("valid")).toHaveTextContent("false");
-    fireEvent.click(screen.getByRole("radio", { name: copy.jackpotAria.replace("{name}", first) }));
+    const rarity = screen.getByRole("combobox", { name: copy.rarityAria.replace("{name}", first) });
+    fireEvent.click(rarity);
+    const legendaryOption = await screen.findByRole("option", { name: copy.rarities.legendary });
+    fireEvent.pointerDown(legendaryOption, { pointerId: 1, pointerType: "mouse", button: 0 });
+    fireEvent.click(legendaryOption);
 
-    expect(screen.getByTestId("valid")).toHaveTextContent("true");
-    fireEvent.click(screen.getByRole("radio", { name: copy.jackpotAria.replace("{name}", second) }));
-    expect(screen.getByRole("spinbutton", { name: copy.tripleAria.replace("{name}", first) })).toHaveValue(2);
+    expect(screen.getByTestId("valid")).toHaveTextContent("false");
+    expect(screen.getByText(copy.legendaryRequired)).toBeInTheDocument();
   });
 
-  it("exposes accessible names for reel weights, triples, and jackpot radios (protects=every reel control has a symbol-specific accessible name; fails_when=a numeric or radio input is unnamed or names the wrong row; no_claim=keyboard picker interaction)", () => {
+  it("adds and removes symbols while enforcing the table limits", () => {
+    stubEmoteList();
+    const base = emoteSlotDefaultSettingsForLanguage("de");
+    const copy = emoteSlotsCatalog.de.panel;
+    function Harness() {
+      const [symbols, setSymbols] = useState(base.symbols);
+      const settings = { ...base, symbols };
+      return <UiProvider>
+        <SlotReelTable settings={settings} value={symbols} onChange={(next) => { setSymbols(next as typeof symbols); }}
+          disabled={false} readOnly={false} label="Reels" context={{ channelId: "slot_component_demo", language: "de" }} />
+        <output data-testid="symbol-count">{String(symbols.length)}</output>
+      </UiProvider>;
+    }
+    render(<Harness />);
+
+    const addButton = screen.getByRole("button", { name: copy.addSymbol });
+    expect(screen.getByTestId("symbol-count")).toHaveTextContent("6");
+    fireEvent.click(addButton);
+    expect(screen.getByTestId("symbol-count")).toHaveTextContent("7");
+    fireEvent.click(addButton);
+    fireEvent.click(screen.getByRole("button", { name: copy.removeSymbolAria.replace("{name}", copy.newSymbolName.replace("{number}", "7")) }));
+    fireEvent.click(addButton);
+    const eighthName = copy.newSymbolName.replace("{number}", "8");
+    const ninthName = copy.newSymbolName.replace("{number}", "9");
+    expect(screen.getByRole("combobox", { name: copy.rarityAria.replace("{name}", eighthName) })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: copy.rarityAria.replace("{name}", ninthName) })).toBeInTheDocument();
+    const numberIds = [...document.querySelectorAll<HTMLInputElement>(".slot-reel-table input[type=number]")].map(({ id }) => id);
+    expect(new Set(numberIds).size).toBe(numberIds.length);
+
+    for (let count = 8; count < 12; count += 1) fireEvent.click(addButton);
+    expect(screen.getByTestId("symbol-count")).toHaveTextContent("12");
+    expect(addButton).toBeDisabled();
+
+    for (let count = 12; count > 3; count -= 1) {
+      const removeButtons = screen.getAllByRole("button", { name: new RegExp(copy.removeSymbol, "iu") });
+      fireEvent.click(removeButtons[removeButtons.length - 1] as HTMLElement);
+    }
+    expect(screen.getByTestId("symbol-count")).toHaveTextContent("3");
+    expect(screen.getAllByRole("button", { name: new RegExp(copy.removeSymbol, "iu") })[0]).toBeDisabled();
+  });
+
+  it("shows the rarity control, triple control, and payout quote", () => {
     stubEmoteList();
     const settings = emoteSlotDefaultSettingsForLanguage("de");
     renderReelTable(settings);
     const copy = emoteSlotsCatalog.de.panel;
 
-    expect(screen.getByRole("spinbutton", { name: copy.weightAria.replace("{name}", settings.symbols[0]?.name ?? "") })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: copy.rarityAria.replace("{name}", settings.symbols[0]?.name ?? "") })).toHaveTextContent(copy.rarities.normal);
     expect(screen.getByRole("spinbutton", { name: copy.tripleAria.replace("{name}", settings.symbols[1]?.name ?? "") })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: copy.jackpotAria.replace("{name}", settings.symbols[0]?.name ?? "") })).toHaveAttribute("type", "radio");
+    expect(screen.getByText("92,6 %")).toBeInTheDocument();
   });
 
   it("navigates 7TV aliases with the same emote id by their distinct codes (protects=each unique 7TV id and code pair has a unique picker identity and ArrowDown reaches every alias; fails_when=the aliases share a DOM id or keyboard navigation cannot activate the second one; no_claim=provider ordering beyond the returned alias order)", async () => {
@@ -245,6 +287,30 @@ describe("emote slot settings controls", () => {
     expect(rateLine).toHaveAttribute("data-status", "locked");
     expect(container.querySelector(".status-led")).toHaveAttribute("aria-label", expect.stringContaining(emoteSlotsCatalog.de.panel.quoteLocked));
     expect(screen.getByText(emoteSlotsCatalog.de.panel.quoteFieldError)).toBeInTheDocument();
+  });
+
+  it("loads a migrated locked legacy table in the editor and shows its rate", () => {
+    stubEmoteList();
+    const legacySymbol = (id: string, code: string, name: string, weight: number, triple: number, isJackpot = false) =>
+      ({ id, source: "emoji", code, name, weight, triple, isJackpot });
+    const legacy: Record<string, unknown> = {
+      ...emoteSlotDefaultSettingsForLanguage("de"),
+      symbols: [
+        legacySymbol("cherry", "🍒", "Cherry", 4, 3),
+        legacySymbol("lemon", "🍋", "Lemon", 4, 3),
+        legacySymbol("bell", "🔔", "Bell", 3, 5),
+        legacySymbol("star", "⭐", "Star", 1, 300),
+        legacySymbol("diamond", "💎", "Diamond", 2, 8),
+        legacySymbol("seven", "7️⃣", "Seven", 1, 2, true),
+      ],
+    };
+    Reflect.deleteProperty(legacy, "pairPayoutBp");
+    const settings = emoteSlotSettingsReadSchema.parse(legacy);
+    const { container } = renderReelTable(settings);
+
+    expect(calculateSlotPayoutRateForDraft(legacy, emoteSlotSettingsReadSchema)?.allowed).toBe(false);
+    expect(container.querySelector(".slot-rate-line")).toHaveAttribute("data-status", "locked");
+    expect(container.querySelector(".slot-rate-value")).toHaveTextContent("126,6 %");
   });
 
   it("locks save with a neutral icon button and reserved reason (protects=save cannot submit above one hundred percent and exposes the lock reason; fails_when=the save remains active, loses its lock icon, or omits the reason; no_claim=server-side payout validation)", () => {

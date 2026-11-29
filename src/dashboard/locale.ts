@@ -3808,6 +3808,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "discord.teardown_finished": "Discord-Modul deaktiviert, verwaltete Rollen entfernt",
     "discord.token_lock_cleared": "Discord-Bot-Token-Sperre aufgehoben",
     "discord.token_lock_set": "Discord-Bot-Token gesperrt",
+    "emote_slots.payout_rate_locked": (detail) => `Slot gesperrt: Die Auszahlungsquote liegt über 100 %${typeof detail.current === "number" && Number.isFinite(detail.current) ? ` (aktuell ${detailNumber(detail, "current", "")} %)` : ""}. Einstellungen anpassen.`,
   },
   en: {
     "host.action.failed": "Action failed",
@@ -3955,6 +3956,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "discord.teardown_finished": "Discord module disabled and managed roles removed",
     "discord.token_lock_cleared": "Discord bot token lock cleared",
     "discord.token_lock_set": "Discord bot token locked",
+    "emote_slots.payout_rate_locked": (detail) => `Slot locked: the payout rate is above 100 %${typeof detail.current === "number" && Number.isFinite(detail.current) ? ` (currently ${detailNumber(detail, "current", "")} %)` : ""}. Adjust the settings.`,
   },
 };
 
@@ -4068,6 +4070,7 @@ export const eventToneEntries: Record<EventCode, EventToneEntry> = {
   "discord.teardown_finished": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "discord.token_lock_cleared": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "discord.token_lock_set": { family: "operations", tier: "outlined", word: { de: "Fehler", en: "Error" }, numberKey: null, tone: "error" },
+  "emote_slots.payout_rate_locked": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "temp_vips.granted": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.extended": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.replaced": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },

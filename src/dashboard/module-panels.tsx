@@ -720,11 +720,13 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
             ? slotCopy.minimumExceedsMaximum
             : issue.message === "default_outside_stake_range"
               ? slotCopy.defaultOutsideStakeRange
-              : key === "symbols" && nestedField === "weight"
-                ? slotCopy.weightError
+              : issue.message === "exactly_one_legendary_required"
+                ? slotCopy.legendaryRequired
                 : key === "symbols" && nestedField === "triple"
                   ? slotCopy.tripleError
-                  : copy.fields[key]?.invalidError ?? copy.invalidMessage;
+                  : key === "symbols" && nestedField === "rarity"
+                    ? copy.invalidMessage
+                    : copy.fields[key]?.invalidError ?? copy.invalidMessage;
         }
       }
     }

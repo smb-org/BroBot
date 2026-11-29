@@ -19,9 +19,9 @@ export const emoteSlotOverlayElement = {
     outcome: "win",
     spunAt: new Date(now).toISOString(),
     symbols: [
-      { source: "emoji", code: "🍒" },
-      { source: "emoji", code: "🔔" },
-      { source: "emoji", code: "🍒" },
+      { source: "emoji", code: "🍒", rarity: "normal" },
+      { source: "emoji", code: "🔔", rarity: "rare" },
+      { source: "emoji", code: "🍒", rarity: "normal" },
     ],
     net: 70,
     jackpot: 1_256,
