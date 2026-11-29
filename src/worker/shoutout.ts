@@ -75,7 +75,7 @@ const SHOUTOUT_URL = "https://api.twitch.tv/helix/chat/shoutouts";
 export interface ShoutoutSendResult {
   sent: boolean;
   /** Machine-readable reason when the attempt was not successful. */
-  reason: ShoutoutFailureReason | null;
+  reason: ShoutoutFailureReason | "already_attempted" | null;
   detail: Readonly<Record<string, string | number | boolean | null>>;
 }
 
@@ -90,6 +90,7 @@ export const sendShoutout = async (
   channelId: string,
   targetChannelId: string,
   fetcher: typeof fetch = fetch,
+  claimBeforePost?: () => Promise<boolean>,
 ): Promise<ShoutoutSendResult> => {
   const detail = { from: channelId, to: targetChannelId };
   const identity = await getBotIdentity(environment.DB);
@@ -104,6 +105,10 @@ export const sendShoutout = async (
     );
   } catch {
     return { sent: false, reason: "app_token_unavailable", detail };
+  }
+
+  if (claimBeforePost !== undefined && !await claimBeforePost()) {
+    return { sent: false, reason: "already_attempted", detail };
   }
 
   const result = await helixRequest({

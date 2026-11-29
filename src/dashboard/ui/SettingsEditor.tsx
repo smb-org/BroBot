@@ -402,7 +402,7 @@ export function SettingsEditor<Settings extends object>({
       if (field.kind === "segment") {
         const options = field.options.map((option) => ({ value: String(option.value), label: copy.options?.[String(option.value)]?.label ?? "" }));
         return (
-          <InspectorFieldRow key={field.key} label={copy.label} help={copy.options?.[String(fieldValue)]?.description ?? copy.hint}>
+          <InspectorFieldRow key={field.key} label={copy.label} help={copy.options?.[String(fieldValue)]?.description ?? copy.hint} className="inspector-field-row--stacked">
             <SegmentChoice
               label={copy.label}
               value={String(fieldValue ?? "")}

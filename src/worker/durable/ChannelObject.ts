@@ -230,6 +230,7 @@ import {
 } from "../panel-resources";
 import { createModuleSecretAccess } from "../module-secrets";
 import { sendChatMessage } from "../chat";
+import { sendShoutout } from "../shoutout";
 import { sendModerationBan } from "../moderation";
 import { readChannelStreamState } from "../db/stream-state";
 import { writeChannelTimelineEvent, writeChannelTimelineEventOrThrow } from "../db/timeline-events";
@@ -283,9 +284,19 @@ import {
 } from "../clip";
 import {
   claimModuleAlarmSend,
+  clearModuleAlarmSendTerminalDiagnostic,
   finishModuleAlarmSend,
+  finishModuleAlarmSendClaims,
+  markModuleAlarmSendRateLimited,
+  markModuleAlarmSendRateLimitedInTransaction,
   readModuleAlarmSendClaim,
 } from "./module-alarm-send-claims";
+import {
+  RAID_ACTION_ALARM_HANDLER,
+  RAID_SHOUTOUT_RETRY_DELAY_MS,
+  RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS,
+  type RaidAlarmPayload,
+} from "../../modules/raid/alarm-contract";
 import {
   claimAutomatedChatOutput,
   isRecentBotChatMessage,
@@ -393,6 +404,15 @@ import {
 
 type PointRoundChatResult = Awaited<ReturnType<ModuleAlarmContext["sendChat"]>>;
 type PointRoundDeliveryOutcome = "rate_limited" | "failed" | "delivered" | "ambiguous";
+type RaidShoutoutRetryData = {
+  triggerId: string;
+  targetChannelId: string;
+  targetLogin?: string;
+  retried: boolean;
+  giveUpAt?: number;
+  credentialFailureLogged?: boolean;
+  lastFailureReason?: string;
+};
 
 const pointRoundDeliveryOutcome = (delivery: PointRoundChatResult, retrySuppressed = false): PointRoundDeliveryOutcome => {
   if (delivery.sent || delivery.delivery === "delivered") return "delivered";
@@ -5171,6 +5191,194 @@ export class ChannelObject extends DurableObject<Env> {
     const handler = `module:${moduleId}:${registration.key}`;
     const context: ModuleAlarmContext = {
       DB: this.env.DB,
+      ...(moduleId === "raid" ? {
+        recoverShoutoutDiagnostic: (idempotencyKey) => this.writePendingRaidShoutoutDiagnostic(idempotencyKey),
+        sendShoutout: async (
+          targetChannelId: string,
+          idempotencyKey: string,
+          retry?: Omit<RaidShoutoutRetryData, "targetChannelId">,
+        ) => {
+          if (await this.writePendingRaidShoutoutDiagnostic(idempotencyKey)) {
+            return { sent: false, reason: "already_attempted", detail: { from: channelId, to: targetChannelId } };
+          }
+          const channelState = await readDispatchChannelState(this.env.DB, channelId, new Date().toISOString());
+          const activation = channelState.activations.find((entry) => entry.moduleId === "raid");
+          const suppressionReason = chatOutputSuppressionReason({
+            moduleEnabled: activation?.enabled === true,
+            mandatory: false,
+            paused: channelState.controls.pause.active,
+            muted: channelState.controls.mute.active,
+          });
+          if (suppressionReason !== null) {
+            return { sent: false, reason: suppressionReason, detail: { from: channelId, to: targetChannelId } };
+          }
+          if (channelState.streamState !== "online") {
+            return { sent: false, reason: "stream_offline", detail: { from: channelId, to: targetChannelId } };
+          }
+          let pendingRetryClaim: { giveUpAt: number; retryFailureLogged: boolean } | null = null;
+          const isRetryAlarm = idempotencyKey.endsWith(":retry");
+          const originalKey = isRetryAlarm ? idempotencyKey.slice(0, -":retry".length) : idempotencyKey;
+          if (isRetryAlarm) {
+            const retryAttemptClaim = await readModuleAlarmSendClaim(
+              this.ctx.storage,
+              `raid:shoutout:${idempotencyKey}`,
+            );
+            if (retryAttemptClaim?.status === "sent" || retryAttemptClaim?.status === "sending" ||
+                retryAttemptClaim?.status === "failed") {
+              return { sent: false, reason: "already_attempted", detail: { from: channelId, to: targetChannelId } };
+            }
+            if (retryAttemptClaim?.status === "rate_limited") {
+              return { sent: false, reason: "retry_pending", detail: { from: channelId, to: targetChannelId },
+                ...(retryAttemptClaim.retryAt === undefined ? {} : { retryAt: retryAttemptClaim.retryAt }) };
+            }
+          }
+          const originalClaim = await readModuleAlarmSendClaim(this.ctx.storage, `raid:shoutout:${originalKey}`);
+          if (originalClaim?.status === "sent" || originalClaim?.status === "failed") {
+            return { sent: false, reason: "already_attempted", detail: { from: channelId, to: targetChannelId } };
+          }
+          if (originalClaim?.status === "rate_limited" && originalClaim.retryAt !== undefined) {
+            if (retry === undefined) throw new Error("Pending raid shoutout retry details are unavailable.");
+            const giveUpAt = originalClaim.giveUpAt ?? retry.giveUpAt ??
+              originalClaim.retryAt + RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS;
+            const retryFailureLogged = originalClaim.retryFailureLogged ?? retry.credentialFailureLogged ?? false;
+            const failureReason = originalClaim.failureReason ?? retry.lastFailureReason;
+            pendingRetryClaim = { giveUpAt, retryFailureLogged };
+            if (Date.now() >= giveUpAt) {
+              const cause = failureReason ?? "rate_limited";
+              return await this.finishTerminalRaidShoutoutRetry(
+                idempotencyKey,
+                channelId,
+                targetChannelId,
+                { ...retry, targetChannelId },
+                cause,
+              );
+            }
+            if (!isRetryAlarm || originalClaim.retryAt > Date.now()) {
+              if (!await this.persistRaidShoutoutRetry(idempotencyKey, originalClaim.retryAt, {
+                ...retry,
+                targetChannelId,
+                giveUpAt,
+                credentialFailureLogged: retryFailureLogged,
+                ...(failureReason === undefined ? {} : { lastFailureReason: failureReason }),
+              })) throw new Error("Pending raid shoutout retry claim is unavailable.");
+              return {
+                sent: false,
+                reason: isRetryAlarm ? "retry_pending" : "already_attempted",
+                detail: { from: channelId, to: targetChannelId },
+                retryAt: originalClaim.retryAt,
+              };
+            }
+          }
+          const prePost = { reason: null as string | null, retryAt: undefined as number | undefined };
+          const claimBeforePost = async (): Promise<boolean> => {
+            const currentState = await readDispatchChannelState(this.env.DB, channelId, new Date().toISOString());
+            const currentActivation = currentState.activations.find((entry) => entry.moduleId === "raid");
+            prePost.reason = chatOutputSuppressionReason({
+              moduleEnabled: currentActivation?.enabled === true,
+              mandatory: false,
+              paused: currentState.controls.pause.active,
+              muted: currentState.controls.mute.active,
+            });
+            if (prePost.reason !== null) return false;
+            if (currentState.streamState !== "online") {
+              prePost.reason = "stream_offline";
+              return false;
+            }
+            const claim = await this.claimRaidShoutout(idempotencyKey, retry === undefined ? undefined : {
+              ...retry,
+              targetChannelId,
+            });
+            if (!claim.claimed) {
+              if (claim.reason === "rate_limited") {
+                prePost.reason = "rate_limited";
+                prePost.retryAt = claim.retryAt;
+                return false;
+              }
+              prePost.reason = "already_attempted";
+              return false;
+            }
+            return true;
+          };
+          const result = await sendShoutout(this.env, channelId, targetChannelId, fetch, claimBeforePost);
+          if (pendingRetryClaim !== null && result.reason === "app_token_unavailable" && retry !== undefined) {
+            const now = Date.now();
+            if (now >= pendingRetryClaim.giveUpAt) {
+              return await this.finishTerminalRaidShoutoutRetry(
+                idempotencyKey,
+                channelId,
+                targetChannelId,
+                { ...retry, targetChannelId },
+                result.reason,
+              );
+            }
+            const retryAt = Math.min(now + ALARM_HANDLER_RECOVERY_DELAY_MS, pendingRetryClaim.giveUpAt);
+            const retryFailureLogged = pendingRetryClaim.retryFailureLogged;
+            if (!await this.persistRaidShoutoutRetry(idempotencyKey, retryAt, {
+              ...retry,
+              targetChannelId,
+              giveUpAt: pendingRetryClaim.giveUpAt,
+              credentialFailureLogged: true,
+              lastFailureReason: result.reason,
+            })) {
+              throw new Error("Pending raid shoutout retry claim is unavailable.");
+            }
+            return {
+              sent: false,
+              reason: "retry_pending",
+              detail: { from: channelId, to: targetChannelId },
+              retryAt,
+              ...(!retryFailureLogged ? {
+                retryDiagnostic: {
+                  cause: result.reason,
+                  detail: { from: channelId, to: targetChannelId },
+                },
+              } : {}),
+            };
+          }
+          if (prePost.reason !== null) {
+            return {
+              sent: false,
+              reason: prePost.reason,
+              detail: { from: channelId, to: targetChannelId },
+              ...(prePost.retryAt === undefined ? {} : { retryAt: prePost.retryAt }),
+            };
+          }
+          if (result.sent) {
+            await this.finishRaidShoutoutClaim(idempotencyKey, { kind: "sent" });
+            return result;
+          }
+          if (result.reason === "rate_limited") {
+            if (pendingRetryClaim !== null) {
+              if (retry === undefined) throw new Error("Pending raid shoutout retry details are unavailable.");
+              return await this.finishTerminalRaidShoutoutRetry(
+                idempotencyKey,
+                channelId,
+                targetChannelId,
+                { ...retry, targetChannelId },
+                result.reason,
+              );
+            }
+            const retryAt = Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
+            await this.finishRaidShoutoutClaim(idempotencyKey, {
+              kind: "rate_limited",
+              retryAt,
+              ...(retry === undefined ? {} : { retry: { ...retry, targetChannelId } }),
+            });
+            return { ...result, retryAt };
+          }
+          if (pendingRetryClaim !== null) {
+            if (retry === undefined) throw new Error("Pending raid shoutout retry details are unavailable.");
+            return await this.finishTerminalRaidShoutoutRetry(
+              idempotencyKey,
+              channelId,
+              targetChannelId,
+              { ...retry, targetChannelId },
+              result.reason ?? "twitch_error",
+            );
+          }
+          return result;
+        },
+      } : {}),
       // Only the channel-points lifecycle needs Worker integrations; the Env is not structured-cloneable over test RPC.
       ...(moduleId === "channel_points" || moduleId === "song_requests" || moduleId === "discord" ? {
         environment: this.env,
@@ -5639,6 +5847,7 @@ export class ChannelObject extends DurableObject<Env> {
         reason: null,
         retryable: false,
         delivery: "delivered",
+        detail: {},
         ...(claim.welcomeClaimId === undefined ? {} : { postedWelcomeClaimId: claim.welcomeClaimId }),
         ...(claim.welcomeOperationId === undefined ? {} : { postedWelcomeOperationId: claim.welcomeOperationId }),
       };
@@ -5662,6 +5871,7 @@ export class ChannelObject extends DurableObject<Env> {
       reason,
       retryable,
       delivery,
+      detail: result.detail,
       ...(result.postedWelcomeClaimId === undefined ? {} : { postedWelcomeClaimId: result.postedWelcomeClaimId }),
       ...(result.postedWelcomeOperationId === undefined ? {} : { postedWelcomeOperationId: result.postedWelcomeOperationId }),
       ...(attemptedAt === undefined ? {} : { attemptedAt }),
@@ -7549,6 +7759,267 @@ export class ChannelObject extends DurableObject<Env> {
   public async claimAutomatedChatOutput(): Promise<boolean> {
     await this.ensurePointRoundRecovery();
     return claimAutomatedChatOutput(this.ctx.storage, Date.now());
+  }
+
+  private async finishTerminalRaidShoutoutRetry(
+    idempotencyKey: string,
+    channelId: string,
+    targetChannelId: string,
+    retry: RaidShoutoutRetryData,
+    cause: string,
+  ): Promise<{ sent: false; reason: string; detail: Readonly<Record<string, string | number | boolean | null>> }> {
+    const detail = {
+      cause,
+      from: channelId,
+      to: targetChannelId,
+      ...(retry.targetLogin === undefined ? {} : { toLogin: retry.targetLogin }),
+      retried: true,
+    };
+    const originalKey = idempotencyKey.endsWith(":retry")
+      ? idempotencyKey.slice(0, -":retry".length)
+      : idempotencyKey;
+    await this.finishRaidShoutoutClaim(originalKey, {
+      kind: "failed",
+      reason: cause,
+      retried: true,
+      terminalDiagnostic: { triggerId: retry.triggerId, detail },
+    });
+    if (!await this.writePendingRaidShoutoutDiagnostic(originalKey)) {
+      throw new Error("Terminal raid shoutout diagnostic is unavailable.");
+    }
+    return {
+      sent: false,
+      reason: "already_attempted",
+      detail: { from: channelId, to: targetChannelId },
+    };
+  }
+
+  /** Writes the durable terminal diagnostic before allowing its alarm payload to be consumed. */
+  private async writePendingRaidShoutoutDiagnostic(idempotencyKey: string): Promise<boolean> {
+    const originalKey = idempotencyKey.endsWith(":retry")
+      ? idempotencyKey.slice(0, -":retry".length)
+      : idempotencyKey;
+    const occurrenceKey = `raid:shoutout:${originalKey}`;
+    const claim = await readModuleAlarmSendClaim(this.ctx.storage, occurrenceKey);
+    const pending = claim?.status === "failed" ? claim.terminalDiagnostic : undefined;
+    if (pending === undefined) return false;
+    const channelId = this.ownChannelId();
+    if (channelId === null) throw new Error("Terminal raid shoutout diagnostic requires a named Durable Object.");
+    await writeModuleDiagnostics(
+      this.env.DB,
+      channelId,
+      "raid",
+      pending.triggerId,
+      null,
+      [{ code: "host.shoutout.failed" satisfies EventCode, detail: pending.detail }],
+      new Date().toISOString(),
+      true,
+    );
+    await clearModuleAlarmSendTerminalDiagnostic(this.ctx.storage, occurrenceKey);
+    return true;
+  }
+
+  /** Commits the original cooldown claim, retry payload, and module alarm together. */
+  private async persistRaidShoutoutRetry(
+    idempotencyKey: string,
+    retryAt: number,
+    retry: RaidShoutoutRetryData,
+  ): Promise<boolean> {
+    const giveUpAt = retry.giveUpAt ?? retryAt + RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS;
+    const retryFailureLogged = retry.credentialFailureLogged ?? false;
+    if (!Number.isSafeInteger(retryAt) || !Number.isSafeInteger(giveUpAt) || giveUpAt < retryAt ||
+        retry.triggerId.length === 0 || retry.triggerId.length > 512 ||
+        retry.targetChannelId.length === 0) {
+      throw new Error("Raid shoutout retry details are unavailable.");
+    }
+    const originalKey = idempotencyKey.endsWith(":retry")
+      ? idempotencyKey.slice(0, -":retry".length)
+      : idempotencyKey;
+    const retryKey = idempotencyKey.endsWith(":retry") ? idempotencyKey : `${idempotencyKey}:retry`;
+    const occurrenceKey = `raid:shoutout:${originalKey}`;
+    const payload: RaidAlarmPayload = {
+      triggerId: retry.triggerId,
+      action: {
+        kind: "shoutout",
+        targetChannelId: retry.targetChannelId,
+        ...(retry.targetLogin === undefined ? {} : { targetLogin: retry.targetLogin }),
+      },
+      retried: true,
+      giveUpAt,
+      credentialFailureLogged: retryFailureLogged,
+      ...(retry.lastFailureReason === undefined ? {} : { lastFailureReason: retry.lastFailureReason }),
+    };
+    const retryStorageKey = `module:raid:storage:action:${retryKey}`;
+    const retryAlarmKey = `module:raid:${retryKey}`;
+    const retryHandler = `module:raid:${RAID_ACTION_ALARM_HANDLER}`;
+    const now = Date.now();
+    const stored = await this.ctx.storage.transaction(async (transaction) => {
+      if (!await markModuleAlarmSendRateLimitedInTransaction(transaction, occurrenceKey, now, retryAt, {
+        giveUpAt,
+        retryFailureLogged,
+        ...(retry.lastFailureReason === undefined ? {} : { failureReason: retry.lastFailureReason }),
+      })) return false;
+      await transaction.put(retryStorageKey, payload);
+      await bumpDurablePanelResources(transaction, ["module:raid:data"]);
+
+      const table = await readAlarmScheduleTable(transaction);
+      const current = table[retryAlarmKey];
+      table[retryAlarmKey] = {
+        deadline: retryAt,
+        handler: retryHandler,
+        revision: (current?.revision ?? 0) + 1,
+      };
+      await transaction.put(ALARM_TABLE_KEY, table);
+      const nextAlarmAt = earliestAlarmAt(table, now);
+      if (nextAlarmAt === null) await transaction.deleteAlarm();
+      else await transaction.setAlarm(nextAlarmAt);
+      return true;
+    });
+    if (stored) {
+      await this.scheduleEarliestAlarm();
+      await this.notifyCommittedPanelResources();
+    }
+    return stored;
+  }
+
+  /** Claims one immediate or delayed raid shoutout, returning any persisted cooldown deadline. */
+  public async claimRaidShoutout(idempotencyKey: string, retry?: RaidShoutoutRetryData): Promise<
+    | { claimed: true }
+    | { claimed: false; reason: "already_attempted" }
+    | { claimed: false; reason: "rate_limited"; retryAt: number }
+  > {
+    await this.ensurePointRoundRecovery();
+    if (idempotencyKey.length === 0 || idempotencyKey.length > 512) {
+      throw new Error("Raid shoutout claim key is unavailable.");
+    }
+    const occurrenceKey = `raid:shoutout:${idempotencyKey}`;
+    const existing = await readModuleAlarmSendClaim(this.ctx.storage, occurrenceKey);
+    if (existing?.status === "rate_limited" && existing.retryAt !== undefined) {
+      const retryData = retry === undefined ? undefined : {
+        ...retry,
+        giveUpAt: existing.giveUpAt ?? retry.giveUpAt ?? existing.retryAt + RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS,
+        credentialFailureLogged: existing.retryFailureLogged ?? retry.credentialFailureLogged ?? false,
+        ...(existing.failureReason === undefined && retry.lastFailureReason === undefined
+          ? {}
+          : { lastFailureReason: existing.failureReason ?? retry.lastFailureReason }),
+      };
+      if (retryData !== undefined && !await this.persistRaidShoutoutRetry(idempotencyKey, existing.retryAt, retryData)) {
+        throw new Error("Pending raid shoutout retry claim is unavailable.");
+      }
+      return { claimed: false, reason: "rate_limited", retryAt: existing.retryAt };
+    }
+    if (existing !== null) return { claimed: false, reason: "already_attempted" };
+    const claimed = await claimModuleAlarmSend(
+      this.ctx.storage,
+      occurrenceKey,
+      Date.now(),
+      undefined,
+      { automated: false },
+    );
+    if (claimed === true) return { claimed: true };
+    const current = await readModuleAlarmSendClaim(this.ctx.storage, occurrenceKey);
+    if (current?.status === "rate_limited" && current.retryAt !== undefined) {
+      const retryData = retry === undefined ? undefined : {
+        ...retry,
+        giveUpAt: current.giveUpAt ?? retry.giveUpAt ?? current.retryAt + RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS,
+        credentialFailureLogged: current.retryFailureLogged ?? retry.credentialFailureLogged ?? false,
+        ...(current.failureReason === undefined && retry.lastFailureReason === undefined
+          ? {}
+          : { lastFailureReason: current.failureReason ?? retry.lastFailureReason }),
+      };
+      if (retryData !== undefined && !await this.persistRaidShoutoutRetry(idempotencyKey, current.retryAt, retryData)) {
+        throw new Error("Pending raid shoutout retry claim is unavailable.");
+      }
+      return { claimed: false, reason: "rate_limited", retryAt: current.retryAt };
+    }
+    return { claimed: false, reason: "already_attempted" };
+  }
+
+  /** Persists the result of a raid shoutout and atomically queues its first cooldown retry. */
+  public async finishRaidShoutoutClaim(
+    idempotencyKey: string,
+    outcome: { kind: "sent" } | {
+      kind: "rate_limited";
+      retryAt: number;
+      retry?: RaidShoutoutRetryData;
+    } | {
+      kind: "failed";
+      reason: string;
+      retried?: boolean;
+      terminalDiagnostic?: { triggerId: string; detail: Record<string, unknown> };
+    },
+  ): Promise<void> {
+    await this.ensurePointRoundRecovery();
+    if (idempotencyKey.length === 0 || idempotencyKey.length > 512) {
+      throw new Error("Raid shoutout claim key is unavailable.");
+    }
+    const occurrenceKey = `raid:shoutout:${idempotencyKey}`;
+    if (outcome.kind === "failed") {
+      const originalKey = idempotencyKey.endsWith(":retry")
+        ? idempotencyKey.slice(0, -":retry".length)
+        : idempotencyKey;
+      const keys = outcome.retried === true
+        ? [`raid:shoutout:${originalKey}`, `raid:shoutout:${originalKey}:retry`]
+        : [occurrenceKey];
+      await finishModuleAlarmSendClaims(
+        this.ctx.storage,
+        keys,
+        {
+          status: "failed",
+          failureReason: outcome.reason,
+          ...(outcome.terminalDiagnostic === undefined ? {} : { terminalDiagnostic: outcome.terminalDiagnostic }),
+        },
+        Date.now(),
+      );
+      return;
+    }
+    if (outcome.kind === "sent") {
+      if (idempotencyKey.endsWith(":retry")) {
+        const originalKey = idempotencyKey.slice(0, -":retry".length);
+        await finishModuleAlarmSendClaims(
+          this.ctx.storage,
+          [`raid:shoutout:${originalKey}`, occurrenceKey],
+          { status: "sent" },
+          Date.now(),
+        );
+        return;
+      }
+      await finishModuleAlarmSend(this.ctx.storage, occurrenceKey, "sent", Date.now());
+      return;
+    }
+    if (!Number.isSafeInteger(outcome.retryAt)) throw new Error("Raid shoutout retry deadline is unavailable.");
+    if (outcome.retry !== undefined && !outcome.retry.retried) {
+      const retry = {
+        ...outcome.retry,
+        giveUpAt: outcome.retry.giveUpAt ?? outcome.retryAt + RAID_SHOUTOUT_RETRY_GIVE_UP_AFTER_MS,
+        credentialFailureLogged: outcome.retry.credentialFailureLogged ?? false,
+      };
+      if (!await this.persistRaidShoutoutRetry(idempotencyKey, outcome.retryAt, retry)) {
+        throw new Error("Raid shoutout claim is unavailable.");
+      }
+      return;
+    }
+    if (outcome.retry?.retried === true) {
+      const channelId = this.ownChannelId();
+      await this.finishRaidShoutoutClaim(idempotencyKey, {
+        kind: "failed",
+        reason: "rate_limited",
+        retried: true,
+        terminalDiagnostic: {
+          triggerId: outcome.retry.triggerId,
+          detail: {
+            cause: "rate_limited",
+            ...(channelId === null ? {} : { from: channelId }),
+            to: outcome.retry.targetChannelId,
+            ...(outcome.retry.targetLogin === undefined ? {} : { toLogin: outcome.retry.targetLogin }),
+            retried: true,
+          },
+        },
+      });
+      await this.writePendingRaidShoutoutDiagnostic(idempotencyKey);
+      return;
+    }
+    await markModuleAlarmSendRateLimited(this.ctx.storage, occurrenceKey, Date.now(), outcome.retryAt);
   }
 
   public async isRecentBotChatMessage(senderId: string | null, text: string): Promise<boolean> {
@@ -11088,6 +11559,40 @@ export class ChannelObject extends DurableObject<Env> {
     if (outcome !== "enqueued") return outcome;
     await this.pruneCompletedClipJobs(now);
     return "enqueued";
+  }
+
+  /** Read one value from module-owned durable storage. */
+  public async readModuleStorageValue(moduleId: string, key: string): Promise<unknown> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    return await this.ctx.storage.get(`module:${moduleId}:storage:${key}`);
+  }
+
+  /** Write a module-owned durable value from an event handler. */
+  public async writeModuleStorageValue(moduleId: string, key: string, value: unknown): Promise<void> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    await this.ctx.storage.transaction(async (transaction) => {
+      await transaction.put(`module:${moduleId}:storage:${key}`, value);
+      await bumpDurablePanelResources(transaction, [`module:${moduleId}:data`]);
+    });
+    await this.notifyCommittedPanelResources();
+  }
+
+  /** Delete a module-owned durable value from an event handler. */
+  public async deleteModuleStorageValue(moduleId: string, key: string): Promise<boolean> {
+    if (!MODULES.some((module) => module.id === moduleId) || key.length === 0 || key.length > 512) {
+      throw new Error("Module storage key is unavailable.");
+    }
+    const deleted = await this.ctx.storage.transaction(async (transaction) => {
+      const removed = await transaction.delete(`module:${moduleId}:storage:${key}`);
+      if (removed) await bumpDurablePanelResources(transaction, [`module:${moduleId}:data`]);
+      return removed;
+    });
+    if (deleted) await this.notifyCommittedPanelResources();
+    return deleted;
   }
 
   /** Schedule one module-owned alarm key through its registered handler. */

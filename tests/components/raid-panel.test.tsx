@@ -10,6 +10,9 @@ import { renderWithQuery } from "../query-test-utils";
 const settings = {
   shoutoutEnabled: false,
   shoutoutThreshold: 3,
+  actionOrder: "shoutout_first",
+  firstActionDelaySeconds: 0,
+  secondActionDelaySeconds: 0,
   textThreshold: 3,
   textLong: "Voll {channel} {viewers}",
   textShort: "Klein {channel} {viewers}",
@@ -84,6 +87,31 @@ describe("Raid settings editor declaration", () => {
     fireEvent.click(shoutout);
     expect(shoutout).toBeChecked();
     expect(await screen.findByRole("spinbutton", { name: "Shoutout-Schwelle" })).toBeEnabled();
+  });
+
+  it("saves raid action order and both delays with the cooldown hint", async () => {
+    Object.defineProperty(window.navigator, "language", { value: "en-US", configurable: true });
+    let saved: Record<string, unknown> | null = null;
+    const fetcher = settingsFetch((body) => {
+      const request = body as { revision: number; settings: Record<string, unknown> };
+      saved = request.settings;
+      return jsonResponse({ settings: request.settings, revision: request.revision + 1, warnings: [] });
+    });
+    renderRaid(fetcher);
+
+    expect(await screen.findByRole("button", { name: "Welcome first" })).toBeInTheDocument();
+    expect(screen.getByText("Twitch allows one shoutout every 2 minutes and once per hour per channel. BroBot retries a blocked shoutout once after 2 minutes.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Welcome first" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Delay before first action" }), { target: { value: "15" } });
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Gap before second action" }), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(document.querySelector(".page-header__save [role=status]")).toHaveTextContent("Raid settings saved."));
+    expect(saved).toMatchObject({
+      actionOrder: "welcome_first",
+      firstActionDelaySeconds: 15,
+      secondActionDelaySeconds: 30,
+    });
   });
 
   it("keeps the state card reserved when the channel has no raids or shoutouts yet", async () => {

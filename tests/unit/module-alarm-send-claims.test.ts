@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   claimModuleAlarmSend,
+  clearModuleAlarmSendTerminalDiagnostic,
   finishModuleAlarmSend,
+  finishModuleAlarmSendClaims,
+  markModuleAlarmSendRateLimited,
   readModuleAlarmSendClaim,
   type ClaimStorage,
 } from "../../src/worker/durable/module-alarm-send-claims";
@@ -57,6 +60,72 @@ describe("module alarm send claims", () => {
     expect(await claimAutomatedChatOutput(storage, 15_000)).toBe(true);
     expect(await claimModuleAlarmSend(storage, "second", 19_999)).toBe("rate_limited");
     expect(await claimModuleAlarmSend(storage, "second", 20_000)).toBe(true);
+  });
+
+  it("keeps a cooldown deadline with the shoutout claim for enqueue recovery", async () => {
+    const storage = storageFor();
+    const retryAt = 10_000 + 120_000;
+    const giveUpAt = retryAt + 10 * 60_000;
+
+    expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_000, undefined, { automated: false })).toBe(true);
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_001, retryAt, {
+      giveUpAt,
+      retryFailureLogged: false,
+    })).toBe(true);
+
+    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toEqual({
+      status: "rate_limited",
+      at: 10_001,
+      retryAt,
+      giveUpAt,
+      retryFailureLogged: false,
+    });
+    expect(await claimModuleAlarmSend(storage, "raid:shoutout:raid-a", 10_002, undefined, { automated: false })).toBe(false);
+
+    expect(await markModuleAlarmSendRateLimited(storage, "raid:shoutout:raid-a", 10_003, retryAt + 60_000, {
+      giveUpAt,
+      retryFailureLogged: true,
+      failureReason: "app_token_unavailable",
+    })).toBe(true);
+    expect(await readModuleAlarmSendClaim(storage, "raid:shoutout:raid-a")).toMatchObject({
+      retryAt: retryAt + 60_000,
+      giveUpAt,
+      retryFailureLogged: true,
+      failureReason: "app_token_unavailable",
+    });
+  });
+
+  it("stores and clears an idempotent terminal diagnostic with failed shoutout claims", async () => {
+    const storage = storageFor();
+    const occurrenceKey = "raid:shoutout:raid-a";
+    const terminalDiagnostic = {
+      triggerId: "raid-trigger-a",
+      detail: { cause: "app_token_unavailable", from: "channel-a", to: "source-a", retried: true },
+    };
+
+    await finishModuleAlarmSendClaims(storage, [occurrenceKey, `${occurrenceKey}:retry`], {
+      status: "failed",
+      failureReason: "app_token_unavailable",
+      terminalDiagnostic,
+    }, 10_000);
+
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+      terminalDiagnostic,
+    });
+    expect(await readModuleAlarmSendClaim(storage, `${occurrenceKey}:retry`)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+    });
+
+    await clearModuleAlarmSendTerminalDiagnostic(storage, occurrenceKey);
+
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).toMatchObject({
+      status: "failed",
+      failureReason: "app_token_unavailable",
+    });
+    expect(await readModuleAlarmSendClaim(storage, occurrenceKey)).not.toHaveProperty("terminalDiagnostic");
   });
 
   it("claims eight direct replies without spending the automated allowance and never reclaims them", async () => {

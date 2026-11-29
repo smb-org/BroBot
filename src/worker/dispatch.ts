@@ -50,6 +50,7 @@ import { pointsSettingsReadSchema } from "../modules/points/contracts";
 import { appendPointWelcome, type PendingPointWelcome } from "./point-welcome";
 import { fetchTwitchUsersById } from "./twitch/user-resolution";
 import { createModuleActionExecutionContext } from "./module-action-context";
+import { RAID_SHOUTOUT_RETRY_DELAY_MS } from "../modules/raid/alarm-contract";
 
 export interface DispatchEnvironment {
   DB: D1Database;
@@ -689,11 +690,56 @@ const runActions = async (
             continue;
           }
         }
-        const result = await sendShoutout(environment, channelId, targetChannelId, fetcher);
+        const raidAlarmKey = triggerId === undefined || triggerId.trim().length === 0
+          ? undefined
+          : `raid:${triggerId}:shoutout`;
+        const raidObject = module.id === "raid" && raidAlarmKey !== undefined && environment.CHANNEL !== undefined
+          ? environment.CHANNEL.get(environment.CHANNEL.idFromName(channelId))
+          : undefined;
+        let raidClaim:
+          | { claimed: true }
+          | { claimed: false; reason: "already_attempted" }
+          | { claimed: false; reason: "rate_limited"; retryAt: number }
+          | undefined;
+        const claimBeforePost = raidObject === undefined || raidAlarmKey === undefined
+          ? undefined
+          : async (): Promise<boolean> => {
+            raidClaim = await raidObject.claimRaidShoutout(raidAlarmKey, triggerId === undefined ? undefined : {
+              triggerId,
+              targetChannelId,
+              ...(targetLogin === undefined ? {} : { targetLogin }),
+              retried: false,
+            });
+            return raidClaim.claimed;
+          };
+        const result = await sendShoutout(environment, channelId, targetChannelId, fetcher, claimBeforePost);
+        if (raidClaim !== undefined && "reason" in raidClaim && raidClaim.reason === "rate_limited") {
+          continue;
+        }
+        if (raidClaim !== undefined && !raidClaim.claimed) continue;
         const successDetail = targetLogin === undefined ? result.detail : { ...result.detail, toLogin: targetLogin };
-        diagnostics.push(result.sent
-          ? { code: "host.shoutout.sent" satisfies EventCode, detail: successDetail }
-          : { code: "host.shoutout.failed" satisfies EventCode, detail: { cause: result.reason, ...result.detail } });
+        if (result.sent) {
+          if (raidClaim?.claimed === true && raidAlarmKey !== undefined && raidObject !== undefined) {
+            await raidObject.finishRaidShoutoutClaim(raidAlarmKey, { kind: "sent" });
+          }
+          diagnostics.push({ code: "host.shoutout.sent" satisfies EventCode, detail: successDetail });
+        } else if (module.id === "raid" && result.reason === "rate_limited" && raidClaim?.claimed === true &&
+            raidAlarmKey !== undefined && raidObject !== undefined && triggerId !== undefined) {
+          const retryAt = Date.now() + RAID_SHOUTOUT_RETRY_DELAY_MS;
+          await raidObject.finishRaidShoutoutClaim(raidAlarmKey, {
+            kind: "rate_limited",
+            retryAt,
+            retry: {
+              triggerId,
+              targetChannelId,
+              ...(targetLogin === undefined ? {} : { targetLogin }),
+              retried: false,
+            },
+          });
+          continue;
+        } else {
+          diagnostics.push({ code: "host.shoutout.failed" satisfies EventCode, detail: { cause: result.reason, ...result.detail } });
+        }
         continue;
       }
       if (action.kind === "clip") {
@@ -1467,6 +1513,19 @@ export const dispatchEventSubNotification = async (
             DB: environment.DB,
             environment: environment as unknown as Env,
             channelId: event.channelId,
+            resolveDefaultChatTarget: () => readChannelDefaultChatTarget(environment.DB, event.channelId),
+            ...(moduleChannelNamespace === undefined ? {} : {
+              storage: {
+                get: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .readModuleStorageValue(module.id, key),
+                put: async (key: string, value: unknown) => {
+                  await moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                    .writeModuleStorageValue(module.id, key, value);
+                },
+                delete: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .deleteModuleStorageValue(module.id, key),
+              },
+            }),
             markReconcileNeeded: async (jobId) => environment.CHANNEL === undefined
               ? true
               : await environment.CHANNEL.get(environment.CHANNEL.idFromName(event.channelId))
@@ -1609,6 +1668,18 @@ export const dispatchEventSubNotification = async (
           };
         const moduleExecutionContextFor = (moduleId: string): ModuleExecutionContext => ({
           ...moduleExecutionContext,
+          ...(moduleChannelNamespace === undefined ? {} : {
+            storage: {
+              get: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                .readModuleStorageValue(moduleId, key),
+              put: async (key: string, value: unknown) => {
+                await moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                  .writeModuleStorageValue(moduleId, key, value);
+              },
+              delete: (key: string) => moduleChannelNamespace.get(moduleChannelNamespace.idFromName(event.channelId))
+                .deleteModuleStorageValue(moduleId, key),
+            },
+          }),
           points: modulePoints(environment.CHANNEL, event.channelId, moduleId),
           ballots: moduleBallots(environment.CHANNEL, event.channelId, moduleId),
           tempVips: moduleTempVips(environment.CHANNEL, event.channelId),

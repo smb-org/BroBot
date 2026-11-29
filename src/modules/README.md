@@ -216,6 +216,16 @@ dessen Ausgang mit host-erzeugten Diagnosen wie `host.chat.sent` oder
 fügt nur ein; Aufbewahrungsfrist und Zeilenlimit setzt die geplante Wartung
 (`scheduled`) separat durch.
 
+### Raids
+
+Das Raid-Modul sendet Shoutout und Willkommensgruß standardmäßig sofort und in
+dieser Reihenfolge. Die Einstellungen können Reihenfolge, Wartezeit vor der
+ersten Aktion und Abstand vor der zweiten Aktion ändern; verzögerte Aktionen
+laufen als eigene Modulalarme mit gespeichertem Text und Ziel. Sie werden bei
+offline gegangenem Stream oder deaktiviertem Modul übersprungen. Einen wegen
+Twitchs Abklingzeit abgelehnten Shoutout versucht BroBot einmal nach zwei
+Minuten erneut.
+
 Der Host mountet registrierte Modulrouten kanalbezogen unter
 `/api/channels/:channelId/modules/<id>`. Textbefehle stellen dort die
 CRUD-Routen unter `/commands` bereit. Die Host-Middleware prüft Session,

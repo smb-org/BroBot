@@ -1245,6 +1245,7 @@ input:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacit
 @container settings-editor (max-width: 600px) {
   .ui-settings-editor .inspector-field-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 0; }
 }
+.ui-settings-editor .segment-choice-field__hint[aria-hidden="true"], .ui-settings-editor .segment-choice-field__warning[aria-hidden="true"] { display: none; }
 .segment-choice-field__warning { display: flex; align-items: flex-start; gap: 8px; color: var(--warn); font-size: 12px; line-height: 1.4; }
 .segment-choice-field__warning .ui-icon { flex: none; color: var(--warn); }
 .ui-action-menu__dropdown { min-width: 12rem; max-width: min(24rem, calc(100vw - 24px)); padding: 4px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface-raised); box-shadow: var(--shadow-floating); }
