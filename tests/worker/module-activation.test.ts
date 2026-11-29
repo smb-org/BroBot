@@ -64,6 +64,7 @@ const settleDiscordChannel = async (channelId: string): Promise<void> => {
   await stub.discordChannelState();
 };
 
+// Best-effort cleanup only, not a completion barrier: a reconcile the runtime already started can outlive it.
 afterEach(async () => {
   try {
     for (const channelId of discordChannelsToSettle) await settleDiscordChannel(channelId);
@@ -332,7 +333,11 @@ describe("module activation schedule RPCs", () => {
     });
 
     const requests: string[] = [];
-    vi.stubGlobal("fetch", discordFetchStub(discordUserId, roleId, (method, url) => { requests.push(`${method} ${url}`); }));
+    vi.stubGlobal("fetch", discordFetchStub(discordUserId, roleId, (method, url) => {
+      // Ignore other tests' background guild traffic; a guild-less call still counts.
+      if (url.includes("/guilds/") && !url.includes(`/guilds/${guildId}/`)) return;
+      requests.push(`${method} ${url}`);
+    }));
 
     let signalBodyRead!: () => void;
     let releaseBody!: () => void;
