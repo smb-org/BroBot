@@ -1,7 +1,8 @@
 import type { ModuleEvent, ModuleExecutionContext, ModuleLanguage, ModuleResult } from "../contract";
-import type { EmoteSlotSettings } from "./contracts";
+import { emoteSlotChatCopyForLanguage, type EmoteSlotSettings } from "./contracts";
 import { formatSlotReply, parseSlotStake, slotErrorReply } from "./domain/chat";
 import { drawSlotSymbols } from "./domain/random";
+import { calculateSlotPayoutRate } from "./domain/payout-rate";
 import { slotSettlementTable, type SlotSettlementResult } from "./domain/settlement";
 import { isSevenTvSymbolMissing } from "./domain/seven-tv";
 import { fetchSevenTvEmotes } from "./seven-tv";
@@ -69,6 +70,20 @@ export const processEmoteSlotMessage = async (
       parsed.reason === "out_of_range" ? "out_of_range" : "invalid", language, await context.points.balance(accountId));
   }
 
+  const payoutRate = calculateSlotPayoutRate(event.settings);
+  if (!payoutRate.allowed) {
+    return {
+      actions: [{
+        kind: "chat",
+        text: emoteSlotChatCopyForLanguage(language).payoutRateLocked,
+        target: event.settings.chatTarget,
+        replyToMessageId: messageId,
+        automated: false,
+      }],
+      diagnostics: [{ code: "emote_slots.payout_rate_locked", detail: { current: payoutRate.value * 100 } }],
+    };
+  }
+
   const symbols = drawSlotSymbols(event.settings);
   const payloadIdentity = { kind: "slot", moduleId: "emote_slots", accountId, stake: parsed.stake };
   let settled;
@@ -105,13 +120,13 @@ export const processEmoteSlotMessage = async (
   }
   if (settled.replayed) return { actions: [], diagnostics: [] };
   const result = settled.result as SlotSettlementResult;
-  const jackpotRow = event.settings.symbols.findIndex(({ isJackpot }) => isJackpot);
-  const isJackpot = result.symbols.every((index) => index === jackpotRow);
-  const textKind = isJackpot ? "jackpot" : result.pair ? "pair" : result.net > 0 ? "win" : "loss";
+  const legendaryIndex = event.settings.symbols.findIndex(({ rarity }) => rarity === "legendary");
+  const jackpotHit = result.symbols.every((index) => index === legendaryIndex);
+  const textKind = jackpotHit ? "jackpot" : result.pair ? "pair" : result.net > 0 ? "win" : "loss";
   const reply = formatSlotReply(result, event.settings.symbols, language, login, textKind,
     event.settings.texts[textKind], event.settings.pairPayoutBp);
   const action = isMessageEnabled(event.settings.texts, textKind, `${textKind}Enabled`)
-    ? isJackpot && event.settings.announceJackpot
+    ? jackpotHit && event.settings.announceJackpot
       ? { kind: "announcement" as const, text: reply, target: event.settings.chatTarget, automated: false }
       : { kind: "chat" as const, text: reply, target: event.settings.chatTarget, replyToMessageId: messageId, automated: false }
     : null;
@@ -125,6 +140,7 @@ export const processEmoteSlotMessage = async (
     return {
       source: symbol.source,
       code: symbol.code,
+      rarity: symbol.rarity,
       ...(symbol.twitchId === undefined ? {} : { twitchId: symbol.twitchId }),
       ...(symbol.sevenTvId === undefined ? {} : { sevenTvId: symbol.sevenTvId }),
       ...(missing ? { missing: true } : {}),

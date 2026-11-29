@@ -1143,7 +1143,8 @@ lässt ihn vorgemerkt.
 
 ### Emote-Slots: Auszahlungen und Wahrscheinlichkeiten
 
-Die Standardwalzen verwenden die Gewichte `4, 4, 3, 2, 2, 1`; die
+Die Standardwalzen haben die Seltenheiten Normal, Normal, Selten, Episch,
+Episch und Legendär mit festen Ziehgewichten `4, 4, 3, 2, 2, 1`; die
 Nicht-Jackpot-Dreifachauszahlungen sind `3×, 3×, 5×, 8×, 8×`. Ein Paar zahlt
 standardmäßig `1,5×` des Einsatzes. Bei einem Mindesteinsatz von 15 Punkten
 wird das Paar auf 22 Punkte abgerundet. Für diese Tabelle sind die
@@ -1153,9 +1154,14 @@ Dreifachtreffer und 0,02 % Jackpot (drei Siebenen). Die Quote wird bei
 erlaubten Einsätze: Paarzahlung und Jackpotanteil gehen ungerundet ein, der
 Startwert wird anhand der Jackpotchance beim Mindesteinsatz eingerechnet.
 Die tatsächlichen Auszahlungen liegen bei jeder Einsatzhöhe höchstens leicht
-darunter. Mit 700 Basispunkten Jackpotanteil und dem 500-Punkte-Startwert
+darunter. Beim Lesen erhalten alte benutzerdefinierte Gewichte ab 4 die
+Seltenheit Normal, 3 Selten und höchstens 2 Episch; ein altes Jackpot-Flag wird
+zu Legendär und die neue Form wird erst beim nächsten Speichern geschrieben.
+Mit 700 Basispunkten Jackpotanteil und dem 500-Punkte-Startwert
 beträgt die erwartete Gesamtauszahlung exakt `284.479/307.200`, also rund
 92,6 %.
+Eine Tabelle enthält 3–12 Symbole und genau ein Legendär-Symbol; die Seltenheit
+bestimmt das Ziehgewicht.
 
 Gespeicherte Einstellungen ohne Paarfaktor stammen aus der Zeit, in der ein
 Paar den Einsatz zurückgab; ihre Tabellen sind darauf abgestimmt. Beim Lesen

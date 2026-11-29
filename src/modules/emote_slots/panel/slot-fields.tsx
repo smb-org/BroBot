@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState, type ReactElement } from "react";
 
 import { calculateSlotPayoutRateForDraft, formatSlotPayoutRate } from "../domain/payout-rate";
-import { DEFAULT_EMOTE_SLOT_SETTINGS, emoteSlotSettingsReadSchema, type EmoteSlotSettings, type EmoteSlotSymbol, type EmoteSlotTextKind } from "../contracts";
+import { DEFAULT_EMOTE_SLOT_SETTINGS, emoteSlotSettingsReadSchema, type EmoteSlotRarity, type EmoteSlotSettings, type EmoteSlotSymbol, type EmoteSlotTextKind } from "../contracts";
 import { isSevenTvSymbolMissing } from "../domain/seven-tv";
 import { emoteSlotsCatalog } from "../locale";
 import { emoteSlotTemplateMessages } from "./locale";
-import { Button, Dialog, FieldError, GroupedPicker, Icon, NativeRadio, StatusLed, SwitchRow, TemplateTextField, UnitInput, type GroupedPickerEntry, type GroupedPickerGroup } from "../../../dashboard/ui";
+import { Button, Dialog, FieldError, GroupedPicker, Icon, Select, StatusLed, SwitchRow, TemplateTextField, UnitInput, type GroupedPickerEntry, type GroupedPickerGroup } from "../../../dashboard/ui";
 import { isMessageEnabled } from "../../../contracts/message-enabled";
 
 import "./slot-fields.css";
@@ -75,6 +75,30 @@ const updateSymbol = (
   ...settings,
   symbols: settings.symbols.map((symbol, row) => row === index ? { ...symbol, ...next } : symbol),
 });
+
+const newSymbolCodes = ["🌙", "🧿", "🪄", "🍀", "🐟", "🌈", "🐸", "🧁", "🦋", "☀️", "🦉", "🧸"] as const;
+
+const createSlotSymbol = (symbols: readonly EmoteSlotSymbol[], nameTemplate: string): EmoteSlotSymbol => {
+  let idNumber = 1;
+  while (symbols.some(({ id }) => id === `slot-symbol-${String(idNumber)}`)) idNumber += 1;
+  const existingCodes = new Set(symbols.map(({ code }) => code.toLocaleLowerCase("en-US")));
+  const code = newSymbolCodes.find((candidate) => !existingCodes.has(candidate.toLocaleLowerCase("en-US")));
+  if (code === undefined) throw new Error("slot_symbol_code_unavailable");
+  let nameNumber = symbols.length + 1;
+  let name = nameTemplate.replace("{number}", String(nameNumber));
+  while (symbols.some((symbol) => symbol.name === name)) {
+    nameNumber += 1;
+    name = nameTemplate.replace("{number}", String(nameNumber));
+  }
+  return {
+    id: `slot-symbol-${String(idNumber)}`,
+    source: "emoji",
+    code,
+    name,
+    rarity: "normal",
+    triple: 2,
+  };
+};
 
 const pickerMessages = (language: "de" | "en") => {
   const copy = copyFor(language);
@@ -252,9 +276,9 @@ export function SlotReelTable({
     }).symbols);
     setPickerRow(null);
   };
-  const numberValue = (value: unknown, onValue: (next: number | "") => void, ariaLabel: string, min: number, max: number, error: string | undefined): ReactElement =>
+  const numberValue = (value: unknown, onValue: (next: number | "") => void, ariaLabel: string, min: number, max: number, error: string | undefined, id: string): ReactElement =>
     <UnitInput
-      label={copy.weight}
+      label={copy.triple}
       ariaLabel={ariaLabel}
       value={typeof value === "number" && Number.isFinite(value) ? value : ""}
       onChange={onValue}
@@ -264,21 +288,39 @@ export function SlotReelTable({
       clampOnBlur={false}
       {...(error === undefined ? {} : { error })}
       disabled={disabled || readOnly}
-      id={`slot-number-${ariaLabel.replace(/\s+/gu, "-")}`}
+      id={id}
     />;
   const numericError = (value: unknown, min: number, max: number, message: string): string | undefined =>
     typeof value !== "number" || !Number.isInteger(value) || value < min || value > max ? message : undefined;
-  const updateNumber = (index: number, key: "weight" | "triple", next: number | ""): void => {
-    onChange(parsedSettings.symbols.map((symbol, row) => row === index ? { ...symbol, [key]: next } : symbol));
+  const updateTriple = (index: number, next: number | ""): void => {
+    onChange(parsedSettings.symbols.map((symbol, row) => row === index ? { ...symbol, triple: next } : symbol));
   };
+  const rarityOptions = [
+    { value: "normal", label: copy.rarities.normal },
+    { value: "rare", label: copy.rarities.rare },
+    { value: "epic", label: copy.rarities.epic },
+    { value: "legendary", label: copy.rarities.legendary },
+  ];
+  const legendaryCount = parsedSettings.symbols.filter(({ rarity }) => rarity === "legendary").length;
+  const validationError = legendaryCount !== 1 ? copy.legendaryRequired
+    : rate?.status === "locked" && parsedContext?.lastTouchedField === "symbols" ? copy.quoteFieldError : error;
+  const addSymbol = (): void => onChange([...parsedSettings.symbols, createSlotSymbol(parsedSettings.symbols, copy.newSymbolName)]);
+  const removeSymbol = (index: number): void => onChange(parsedSettings.symbols.filter((_symbol, row) => row !== index));
 
   return <div className="slot-reel-field" data-testid="slot-reel-field">
+    <div className="slot-reel-toolbar">
+      <Button variant="neutral" icon="add" onClick={addSymbol} disabled={disabled || readOnly || parsedSettings.symbols.length >= 12}>{copy.addSymbol}</Button>
+      <div className="slot-rate-line" data-status={rateStatus}>
+        <span>{copy.quote} <span className="slot-rate-value">{rate === null ? "–" : formatSlotPayoutRate(rate, language)}</span></span>
+        <StatusLed state={status} label={rateLabel} />
+      </div>
+    </div>
+    <FieldError message={validationError} />
     <div className="slot-reel-scroll">
-      <div role="radiogroup" aria-label={copy.jackpotSymbol}>
       <table className="slot-reel-table" aria-label={label}>
         <thead><tr>
-          <th scope="col">{copy.symbol}</th><th scope="col">{copy.source}</th><th scope="col">{copy.weight}</th>
-          <th scope="col">{copy.triple}</th><th scope="col">{copy.jackpotRow}</th><th scope="col"><span className="slot-visually-hidden">{copy.chooseSymbol}</span></th>
+          <th scope="col">{copy.symbol}</th><th scope="col">{copy.source}</th><th scope="col">{copy.rarity}</th>
+          <th scope="col">{copy.triple}</th><th scope="col"><span className="slot-visually-hidden">{copy.removeSymbol}</span></th><th scope="col"><span className="slot-visually-hidden">{copy.chooseSymbol}</span></th>
         </tr></thead>
         <tbody>{parsedSettings.symbols.map((symbol, index) => <tr key={symbol.id}>
           <td><span className="slot-symbol">
@@ -291,17 +333,20 @@ export function SlotReelTable({
             </span>
           </span></td>
           <td><span className="slot-source-badge">{symbol.source === "emoji" ? copy.emoji : symbol.source === "twitch" ? copy.twitch : copy.sevenTv}</span></td>
-          <td data-label={copy.weight}>{numberValue(symbol.weight, (next) => updateNumber(index, "weight", next),
-            copy.weightAria.replace("{name}", symbol.name), 1, 99, numericError(symbol.weight, 1, 99, copy.weightError))}</td>
-          <td data-label={copy.triple}>{symbol.isJackpot ? <span className="slot-jackpot-row">{copy.jackpotRow}</span> : <div className="slot-multiplier"><span aria-hidden="true">×</span>{numberValue(symbol.triple,
-            (next) => updateNumber(index, "triple", next), copy.tripleAria.replace("{name}", symbol.name), 2, 500, numericError(symbol.triple, 2, 500, copy.tripleError))}</div>}</td>
-          <td data-label={copy.jackpotRow}><NativeRadio className="slot-jackpot-radio" name="slot-jackpot-symbol" value={symbol.id}
-            checked={symbol.isJackpot} disabled={disabled || readOnly}
-            onChange={() => onChange(parsedSettings.symbols.map((item) => item.id === symbol.id
-              // The jackpot row hides its multiplier, so an invalid one would lock save invisibly.
-              ? { ...item, isJackpot: true, triple: numericError(item.triple, 2, 500, "") === undefined ? item.triple : 2 }
-              : { ...item, isJackpot: false }))}
-            ariaLabel={copy.jackpotAria.replace("{name}", symbol.name)} /></td>
+          <td data-label={copy.rarity}><Select
+            ariaLabel={copy.rarityAria.replace("{name}", symbol.name)}
+            value={symbol.rarity}
+            onChange={(next) => {
+              if (next !== null) onChange(updateSymbol(parsedSettings, index, { rarity: next as EmoteSlotRarity }).symbols);
+            }}
+            options={rarityOptions}
+            disabled={disabled || readOnly}
+            compact
+          /></td>
+          <td data-label={copy.triple}><div className="slot-multiplier"><span aria-hidden="true">×</span>{numberValue(symbol.triple,
+            (next) => updateTriple(index, next), copy.tripleAria.replace("{name}", symbol.name), 2, 500, numericError(symbol.triple, 2, 500, copy.tripleError), `slot-triple-${String(index)}`)}</div></td>
+          <td data-label={copy.removeSymbol}><Button variant="neutral" icon="remove" iconOnly ariaLabel={copy.removeSymbolAria.replace("{name}", symbol.name)}
+            disabled={disabled || readOnly || parsedSettings.symbols.length <= 3} onClick={() => removeSymbol(index)} /></td>
           <td><GroupedPicker
             groups={groups}
             footer={sevenTvStatus}
@@ -315,13 +360,7 @@ export function SlotReelTable({
           /></td>
         </tr>)}</tbody>
       </table>
-      </div>
     </div>
-    <div className="slot-rate-line" data-status={rateStatus}>
-      <span>{copy.quote} <span className="slot-rate-value">{rate === null ? "–" : formatSlotPayoutRate(rate, language)}</span></span>
-      <StatusLed state={status} label={rateLabel} />
-    </div>
-    <FieldError message={rate?.status === "locked" && parsedContext?.lastTouchedField === "symbols" ? copy.quoteFieldError : error} />
     <Dialog opened={reconnectDialogOpen} title={copy.reconnectDialogTitle} onClose={() => setReconnectDialogOpen(false)}>
       <p>{copy.reconnectDialogDescription}</p>
       {parsedContext?.viewerIsBot === true ? <div className="slot-reconnect-dialog__actions">

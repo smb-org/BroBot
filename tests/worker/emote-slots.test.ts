@@ -248,8 +248,9 @@ describe("emote slot settlements in the worker Durable Object", () => {
     const first = await processEmoteSlotMessage(event, context);
     const storedOperation = await pointOperation(object, "msg:message-slot-delivery");
     const stored = storedOperation?.result as SlotSettlementResult;
-    const isJackpot = stored.symbols.every((index) => index === 5);
-    const kind = isJackpot ? "jackpot" : stored.pair ? "pair" : stored.net > 0 ? "win" : "loss";
+    const jackpotIndex = DEFAULT_EMOTE_SLOT_SETTINGS.symbols.findIndex(({ rarity }) => rarity === "legendary");
+    const jackpotHit = stored.symbols.every((index) => index === jackpotIndex);
+    const kind = jackpotHit ? "jackpot" : stored.pair ? "pair" : stored.net > 0 ? "win" : "loss";
     const second = await processEmoteSlotMessage(event, context);
 
     expect(first.actions).toHaveLength(2);
@@ -266,6 +267,7 @@ describe("emote slot settlements in the worker Durable Object", () => {
         symbols: stored.symbols.map((index) => ({
           source: "emoji",
           code: DEFAULT_EMOTE_SLOT_SETTINGS.symbols[index]?.code,
+          rarity: DEFAULT_EMOTE_SLOT_SETTINGS.symbols[index]?.rarity,
         })),
         net: stored.net,
         jackpot: stored.jackpotAfter,
@@ -307,10 +309,13 @@ describe("emote slot settlements in the worker Durable Object", () => {
     if (chatAction?.kind === "chat") expect(chatAction.text).toContain("oldwave");
     expect(overlayAction?.kind).toBe("overlay");
     if (overlayAction?.kind === "overlay") {
-      expect(overlayAction.payload.symbols).toEqual(Array.from({ length: 3 }, () => ({
+      const storedOperation = await pointOperation(object, `msg:${event.triggerId}`);
+      const stored = storedOperation?.result as SlotSettlementResult;
+      expect(overlayAction.payload.symbols).toEqual(stored.symbols.map((index) => ({
         source: "seven_tv",
         code: "oldwave",
         sevenTvId: "emote-shared",
+        rarity: settings.symbols[index]?.rarity,
         missing: true,
       })));
     }

@@ -367,6 +367,7 @@ export const EVENT_CODES = [
   "discord.teardown_finished",
   "discord.token_lock_cleared",
   "discord.token_lock_set",
+  "emote_slots.payout_rate_locked",
   "votekick.rejected",
   "template_parameters_invalid",
 ] as const;
