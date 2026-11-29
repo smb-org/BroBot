@@ -166,6 +166,22 @@ describe("Twitch ad schedule", () => {
     });
   });
 
+  it("preserves Retry-After for a retryable 503 schedule failure", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ message: "Service Unavailable" }),
+      { status: 503, headers: { "Retry-After": "30" } },
+    ));
+
+    await expect(getAdSchedule(environment(), "kanal-a", "2026-09-21T11:00:00.000Z", getAppAccessToken, helixRequest, fetcher)).resolves.toEqual({
+      fetched: false,
+      reason: "http_503",
+      detail: { status: 503, twitchMessage: "Service Unavailable", retryAfter: now + 30_000 },
+      schedule: null,
+    });
+  });
+
   it("snoozes the next ad with the app token and returns the new schedule", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
       data: [{

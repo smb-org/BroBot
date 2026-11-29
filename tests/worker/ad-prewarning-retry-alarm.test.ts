@@ -401,6 +401,42 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     expect(storageOf(object).values.get("channel:alarm_schedule")).not.toHaveProperty("ad_prewarning");
   });
 
+  it("consumes a terminal schedule failure without rearming an overdue chat warning", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const nextAdAt = new Date(dueAt + 2 * 60_000).toISOString();
+    const laterCardAt = dueAt + 60_000;
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 120,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.",
+        overlayCardsEnabled: true, overlayCardMarks: [1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.getAdSchedule.mockResolvedValue({ fetched: false, reason: "http_403", detail: { status: 403 }, schedule: null });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    const schedule: AdSchedule = {
+      nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    const object = objectFor("kanal-a");
+
+    await object.storeAdSchedule(schedule, new Date(dueAt).toISOString(), undefined, undefined, false);
+    await object.scheduleAdPrewarning(dueAt);
+    await object.alarm();
+
+    expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+    expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
+      { code: "ads.prewarning.schedule_error", detail: { reason: "http_403", status: 403 } },
+    ]);
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: laterCardAt },
+    });
+    expect(storageOf(object).values.get("channel:alarm_schedule")).not.toMatchObject({
+      ad_prewarning: { deadline: dueAt },
+    });
+  });
+
   it("retries when the final current-settings reconcile fails and then runs the remaining card", async () => {
     vi.useFakeTimers();
     const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
@@ -468,11 +504,11 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
   it("uses dispatcher backoff and Retry-After for repeated schedule-fetch failures", async () => {
     vi.useFakeTimers();
     const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
-    const nextAdAt = new Date(dueAt + 60_000).toISOString();
+    const nextAdAt = new Date(dueAt + 120_000).toISOString();
     vi.setSystemTime(dueAt);
     mocks.getChannelModuleForChannel.mockResolvedValue({
       channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
-      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 60,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 120,
         prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.", overlayCardsEnabled: false }),
     });
     mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
@@ -482,7 +518,7 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     };
     mocks.getAdSchedule
       .mockResolvedValueOnce({ fetched: false, reason: "rate_limited", detail: { retryAfter: dueAt + 30_000 }, schedule: null })
-      .mockResolvedValueOnce({ fetched: false, reason: "http_503", detail: { status: 503 }, schedule: null })
+      .mockResolvedValueOnce({ fetched: false, reason: "http_503", detail: { status: 503, retryAfter: dueAt + 60_000 }, schedule: null })
       .mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule });
     mocks.getBotIdentity.mockResolvedValue({ userId: "bot-1" });
     mocks.getAppAccessToken.mockResolvedValue("app-token");
@@ -507,11 +543,16 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     vi.setSystemTime(dueAt + 30_000);
     await object.alarm();
     expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
-      ad_prewarning: { deadline: dueAt, nextAttemptAt: dueAt + 40_000, failures: 2 },
+      ad_prewarning: { deadline: dueAt, nextAttemptAt: dueAt + 60_000, failures: 2 },
     });
     expect(fetchMock).not.toHaveBeenCalled();
 
     vi.setSystemTime(dueAt + 40_000);
+    await object.alarm();
+    expect(mocks.getAdSchedule).toHaveBeenCalledTimes(2);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.setSystemTime(dueAt + 60_000);
     await object.alarm();
 
     expect(mocks.getAdSchedule).toHaveBeenCalledTimes(3);

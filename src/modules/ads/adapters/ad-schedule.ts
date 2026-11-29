@@ -108,10 +108,12 @@ export const getAdSchedule = async (
     if (result.reason === "timeout" || result.reason === "network_error") {
       return failure(result.reason, { status: null, twitchMessage: result.message });
     }
+    const retryableHttpFailure = result.status === 429 ||
+      (result.status !== null && result.status >= 500 && result.status < 600);
     return failure(scheduleReasonFor(result.status ?? 0, result.message), {
       status: result.status,
       twitchMessage: result.message,
-      ...(result.status === 429 && result.retryAfter != null ? { retryAfter: result.retryAfter } : {}),
+      ...(retryableHttpFailure && result.retryAfter != null ? { retryAfter: result.retryAfter } : {}),
     });
   }
 

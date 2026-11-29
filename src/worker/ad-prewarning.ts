@@ -440,6 +440,10 @@ export const processAdPrewarning = async (
     }
     await writeDiagnostics(environment, channelId, triggerId, now, [scheduleFailureDiagnostic(result)]);
     const cachedSchedule = await scheduler?.readSchedule?.() ?? null;
+    const cachedDueTasks = cachedSchedule === null
+      ? []
+      : adsReminderTasksForSchedule(settings, cachedSchedule)
+        .filter((task) => Math.abs(task.dueAtMs - scheduledDueAtMs) <= 2_000);
     const cachedAdStartAtMs = typeof cachedSchedule?.nextAdAt === "string"
       ? Date.parse(cachedSchedule.nextAdAt)
       : Number.NaN;
@@ -451,6 +455,9 @@ export const processAdPrewarning = async (
         ? result.detail.retryAfter
         : null;
       throw new AdPrewarningRetryError(result.reason ?? "schedule_fetch_failed", retryAfterAt);
+    }
+    for (const task of cachedDueTasks) {
+      handledTaskIdentities.add(adsReminderTaskIdentity(task));
     }
     await reconcileAfterRun(scheduler, handledTaskIdentities);
     return;
