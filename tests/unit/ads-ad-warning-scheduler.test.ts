@@ -39,7 +39,7 @@ describe("ad prewarning in the channel object", () => {
       reconciledScopes,
       cleared: () => cleared,
       clear: () => { cleared += 1; return Promise.resolve(); },
-      reconcileAfterRun: (_handledTaskIdentities, grantedScopes) => {
+      reconcileAfterRun: (_completion, grantedScopes) => {
         reconciledScopes.push(grantedScopes);
         if (grantedScopes?.length === 0) cleared += 1;
         return Promise.resolve();

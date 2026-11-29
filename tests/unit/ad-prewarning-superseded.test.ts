@@ -56,11 +56,11 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockImplementationOnce(() => new Promise((resolve) => { resolveFetch = resolve; }));
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const reconciled: Array<{ schedule: AdSchedule; handledTaskIdentities: readonly string[] }> = [];
+    const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
     const scheduler: AdScheduler = {
       clear: () => Promise.resolve(),
-      reconcileAfterRun: (handledTaskIdentities) => {
-        reconciled.push({ schedule: currentSchedule, handledTaskIdentities });
+      reconcileAfterRun: (completion) => {
+        reconciled.push({ schedule: currentSchedule, ...(completion === undefined ? {} : { completion }) });
         return Promise.resolve();
       },
       readScheduleGeneration: () => Promise.resolve(generation),
@@ -101,7 +101,7 @@ describe("ad prewarning schedule generations", () => {
     await processing;
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(reconciled).toEqual([{ schedule: snoozed, handledTaskIdentities: [] }]);
+    expect(reconciled).toEqual([{ schedule: snoozed }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);
@@ -134,11 +134,11 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: original });
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const reconciled: Array<{ schedule: AdSchedule; handledTaskIdentities: readonly string[] }> = [];
+    const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
     const scheduler: AdScheduler = {
       clear: () => Promise.resolve(),
-      reconcileAfterRun: (handledTaskIdentities) => {
-        reconciled.push({ schedule: snoozed, handledTaskIdentities });
+      reconcileAfterRun: (completion) => {
+        reconciled.push({ schedule: snoozed, ...(completion === undefined ? {} : { completion }) });
         return Promise.resolve();
       },
       readScheduleGeneration: () => Promise.resolve(1),
@@ -166,7 +166,7 @@ describe("ad prewarning schedule generations", () => {
     );
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(reconciled).toEqual([{ schedule: snoozed, handledTaskIdentities: [] }]);
+    expect(reconciled).toEqual([{ schedule: snoozed }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);

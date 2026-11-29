@@ -21,7 +21,7 @@ import {
   realtimeRecipients,
 } from "../../realtime-contract";
 import { CHANNEL_ROLES, type ChannelRole, type EventCode } from "../../contracts/values";
-import { AdPrewarningRetryError, processAdPrewarning, type AdBreakOverAlarm } from "../ad-prewarning";
+import { AdPrewarningRetryError, processAdPrewarning, type AdBreakOverAlarm, type AdPrewarningCompletion } from "../ad-prewarning";
 import {
   claimTestMessageSend as claimTestMessageSendInStorage,
   releaseTestMessageSend as releaseTestMessageSendInStorage,
@@ -537,6 +537,7 @@ const AD_BREAK_OVER_KEY = "ads:break_over_pending";
 const AD_SCHEDULE_CACHE_KEY = "ads:schedule";
 const AD_SCHEDULE_GENERATION_KEY = "ads:schedule_generation";
 const AD_PREWARNING_RECONCILED_KEY = "ads:prewarning_reconciled";
+const AD_PREWARNING_DONE_TASKS_KEY = "ads:prewarning_done_tasks";
 const TWITCH_RETRY_AFTER_KEY = "twitch:retry_after";
 const AD_COUNTDOWN_REFRESH_ATTEMPT_KEY = "ads:countdown_refresh_attempt";
 const AD_COUNTDOWN_REFRESH_DEADLINE_KEY = "ads:countdown_refresh_deadline";
@@ -574,6 +575,8 @@ const AD_PREWARNING_RETRY_DELAYS_MS = [5_000, 10_000] as const;
 // across the channel's lifetime instead of retaining every occurrence ever
 // claimed.
 const AD_PREWARNING_CLAIM_RETENTION_MS = 24 * 60 * 60 * 1000;
+// One chat warning plus each of the five supported overlay-card marks.
+const MAX_AD_PREWARNING_DONE_TASK_IDENTITIES = 6;
 const ALARM_HANDLER_RECOVERY_DELAY_MS = 60_000;
 const MODULE_SCHEDULE_INPUTS_CHANGED_KEY = "host:schedule_inputs_changed";
 const LEGACY_ALARM_DEFINITIONS = [
@@ -613,6 +616,11 @@ const adCountdownRefreshAt = (schedule: AdsSchedule): number | null => {
 export interface CachedAdSchedule {
   schedule: AdsSchedule;
   asOf: string;
+}
+
+interface AdPrewarningDoneTasks {
+  breakIdentity: string;
+  taskIdentities: string[];
 }
 
 export interface AdScheduleRefreshResult {
@@ -4396,16 +4404,44 @@ export class ChannelObject extends DurableObject<Env> {
     schedule: AdsSchedule,
     grantedScopes?: readonly string[],
     asOf?: string,
-    excludedTaskIdentities: ReadonlySet<string> = new Set(),
+    completion?: AdPrewarningCompletion,
     propagateError = false,
   ): Promise<void> {
     const channelId = this.ownChannelId();
     if (channelId === null) return;
+    const reconcileAt = asOf ?? new Date().toISOString();
+    const reconcileAtMs = Date.parse(reconcileAt);
+    const breakIdentity = schedule.nextAdAt;
+    const breakAtMs = breakIdentity === null ? Number.NaN : Date.parse(breakIdentity);
+    const breakIsActive = breakIdentity !== null && Number.isFinite(breakAtMs) &&
+      breakAtMs > (Number.isFinite(reconcileAtMs) ? reconcileAtMs : Date.now());
     const scheduler: AdPrewarningScheduler = {
       schedule: (dueAtMs) => this.scheduleAdPrewarning(dueAtMs),
       clear: () => this.clearAdPrewarning(),
     };
     try {
+      const completedTaskIdentities = await this.ctx.storage.transaction(async (transaction) => {
+        const stored = await transaction.get<AdPrewarningDoneTasks>(AD_PREWARNING_DONE_TASKS_KEY);
+        if (!breakIsActive) {
+          await transaction.delete(AD_PREWARNING_DONE_TASKS_KEY);
+          return [];
+        }
+
+        const isIdentityForBreak = (identity: string): boolean => identity === `chat:${breakIdentity}` ||
+          [1, 2, 3, 4, 5].some((minutes) => identity === `card:${String(minutes)}:${breakIdentity}`);
+        const done = new Set(stored?.breakIdentity === breakIdentity && Array.isArray(stored.taskIdentities)
+          ? stored.taskIdentities.filter((identity): identity is string => typeof identity === "string" && isIdentityForBreak(identity))
+          : []);
+        if (completion?.breakIdentity === breakIdentity) {
+          for (const identity of completion.taskIdentities) {
+            if (isIdentityForBreak(identity)) done.add(identity);
+          }
+        }
+        const identities = [...done].slice(-MAX_AD_PREWARNING_DONE_TASK_IDENTITIES);
+        if (identities.length === 0) await transaction.delete(AD_PREWARNING_DONE_TASKS_KEY);
+        else await transaction.put(AD_PREWARNING_DONE_TASKS_KEY, { breakIdentity, taskIdentities: identities });
+        return identities;
+      });
       await refreshAdPrewarningAlarm(
         this.env,
         channelId,
@@ -4413,8 +4449,8 @@ export class ChannelObject extends DurableObject<Env> {
         broadcasterHasScope,
         scheduler,
         grantedScopes,
-        asOf,
-        excludedTaskIdentities,
+        reconcileAt,
+        new Set(completedTaskIdentities),
       );
       await this.ctx.storage.put(AD_PREWARNING_RECONCILED_KEY, {
         schedule: JSON.stringify(schedule),
@@ -4430,7 +4466,7 @@ export class ChannelObject extends DurableObject<Env> {
 
   /** Reconciles the shared reminder alarm from the current cache and settings after an alarm run. */
   public async reconcileAdPrewarningAfterRun(
-    handledTaskIdentities: readonly string[],
+    completion?: AdPrewarningCompletion,
     grantedScopes?: readonly string[],
   ): Promise<void> {
     await this.ensurePointRoundRecovery();
@@ -4448,9 +4484,23 @@ export class ChannelObject extends DurableObject<Env> {
         schedule,
         grantedScopes,
         new Date().toISOString(),
-        new Set(handledTaskIdentities),
+        completion,
         true,
       );
+    });
+  }
+
+  /** Reads the done record only when it still belongs to the current upcoming break. */
+  public async getAdPrewarningDoneTaskIdentities(breakIdentity: string): Promise<readonly string[]> {
+    await this.ensurePointRoundRecovery();
+    return await this.withAdScheduleOperation(async () => {
+      const cache = await this.ctx.storage.get<CachedAdSchedule>(AD_SCHEDULE_CACHE_KEY);
+      const breakAtMs = Date.parse(breakIdentity);
+      if (cache?.schedule.nextAdAt !== breakIdentity || !Number.isFinite(breakAtMs) || breakAtMs <= Date.now()) return [];
+      const stored = await this.ctx.storage.get<AdPrewarningDoneTasks>(AD_PREWARNING_DONE_TASKS_KEY);
+      return stored?.breakIdentity === breakIdentity && Array.isArray(stored.taskIdentities)
+        ? stored.taskIdentities.filter((identity): identity is string => typeof identity === "string")
+        : [];
     });
   }
 
@@ -11666,9 +11716,10 @@ export class ChannelObject extends DurableObject<Env> {
       // be a self-call from within alarm() and would never return.
       {
         clear: async () => { await this.clearAdPrewarning(); },
-        reconcileAfterRun: async (handledTaskIdentities, grantedScopes) => {
-          await this.reconcileAdPrewarningAfterRun(handledTaskIdentities, grantedScopes);
+        reconcileAfterRun: async (completion, grantedScopes) => {
+          await this.reconcileAdPrewarningAfterRun(completion, grantedScopes);
         },
+        readCompletedTaskIdentities: (breakIdentity) => this.getAdPrewarningDoneTaskIdentities(breakIdentity),
         readScheduleGeneration: () => this.getAdScheduleGeneration(),
         readSchedule: async () => (await this.getCachedAdSchedule())?.schedule ?? null,
         claimPrewarningSend: async (scheduledDueAtMs) => await this.ctx.storage.transaction(async (transaction) => {

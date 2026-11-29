@@ -35,9 +35,12 @@ const storageOf = (object: ChannelObject): StorageDouble =>
   (object as unknown as { ctx: { storage: StorageDouble } }).ctx.storage;
 
 /** Minimal ChannelObject double: only what scheduleAdPrewarning()/alarm() touch. */
-const objectFor = (channelId: string, options: { failAdsSettingsQuery?: () => boolean } = {}): ChannelObject => {
+const objectFor = (channelId: string, options: {
+  failAdsSettingsQuery?: () => boolean;
+  values?: Map<string, unknown>;
+} = {}): ChannelObject => {
   let transactionQueue = Promise.resolve();
-  const values = new Map<string, unknown>();
+  const values = options.values ?? new Map<string, unknown>();
   const storage: StorageDouble = {
     values,
     alarm: null,
@@ -195,14 +198,12 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
 
       // A stray re-trigger of the same occurrence after the first POST
       // already went out must not send a second message: the persisted send
-      // claim rejects it.
+      // claim or the durable done record rejects it, without a duplicate diagnostic.
+      const diagnosticWrites = mocks.writeModuleDiagnostics.mock.calls.length;
       await object.scheduleAdPrewarning(dueAt);
       await object.alarm();
       expect(fetchMock).toHaveBeenCalledOnce();
-      expect(mocks.writeModuleDiagnostics.mock.calls.at(-1)?.[5]).toMatchObject([
-        { code: "ads.prewarning.announced" },
-        { code: "host.chat.skipped", detail: { reason: "already_attempted" } },
-      ]);
+      expect(mocks.writeModuleDiagnostics.mock.calls).toHaveLength(diagnosticWrites);
     } finally {
       errorLog.mockRestore();
     }
@@ -401,7 +402,7 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     expect(storageOf(object).values.get("channel:alarm_schedule")).not.toHaveProperty("ad_prewarning");
   });
 
-  it("consumes a terminal schedule failure without rearming an overdue chat warning", async () => {
+  it("keeps terminally failed chat warnings done across later marks and a Durable Object restart", async () => {
     vi.useFakeTimers();
     const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
     const nextAdAt = new Date(dueAt + 2 * 60_000).toISOString();
@@ -414,7 +415,10 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
         overlayCardsEnabled: true, overlayCardMarks: [1], overlayCardText: "Ad in {ads.minutes} minutes." }),
     });
     mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
-    mocks.getAdSchedule.mockResolvedValue({ fetched: false, reason: "http_403", detail: { status: 403 }, schedule: null });
+    mocks.getAdSchedule.mockResolvedValueOnce({ fetched: false, reason: "http_403", detail: { status: 403 }, schedule: null })
+      .mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: {
+        nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+      } });
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     const schedule: AdSchedule = {
       nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
@@ -434,6 +438,78 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     });
     expect(storageOf(object).values.get("channel:alarm_schedule")).not.toMatchObject({
       ad_prewarning: { deadline: dueAt },
+    });
+
+    const persistedValues = storageOf(object).values;
+    expect(persistedValues.get("ads:prewarning_done_tasks")).toEqual({
+      breakIdentity: nextAdAt,
+      taskIdentities: [`chat:${nextAdAt}`],
+    });
+
+    // A new instance reads the same Durable Object storage. Its reconciliation
+    // must retain the card deadline without resurrecting the completed chat.
+    const restartedObject = objectFor("kanal-a", { values: persistedValues });
+    await restartedObject.reconcileCachedAdPrewarning(["channel:read:ads"]);
+    expect(storageOf(restartedObject).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: laterCardAt },
+    });
+
+    vi.setSystemTime(laterCardAt);
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (restartedObject as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    await restartedObject.alarm();
+
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(mocks.getAdSchedule).toHaveBeenCalledTimes(2);
+    expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+    expect(storageOf(restartedObject).values.get("channel:alarm_schedule")).not.toHaveProperty("ad_prewarning");
+    expect(storageOf(restartedObject).values.get("ads:prewarning_done_tasks")).toEqual({
+      breakIdentity: nextAdAt,
+      taskIdentities: [`chat:${nextAdAt}`, `card:1:${nextAdAt}`],
+    });
+
+    // If the terminal chat had been re-armed behind the card, this immediate
+    // follow-up alarm would fetch and send it late.
+    await restartedObject.alarm();
+    expect(mocks.getAdSchedule).toHaveBeenCalledTimes(2);
+    expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["oversized Retry-After seconds", Date.parse("2026-09-24T12:00:00.000Z") + 2_147_483_647_000, true, 60_000],
+    ["far-future HTTP-date", Date.parse("2100-01-01T00:00:00.000Z"), false, 5 * 60_000],
+    ["negative Retry-After", Date.parse("2026-09-24T11:59:59.000Z"), true, 5_000],
+    ["invalid Retry-After", null, true, 5_000],
+  ] as const)("bounds %s to the next mark and five-minute horizon", async (_label, retryAfter, includeNextMark, delay) => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const nextAdAt = new Date(dueAt + 120_000).toISOString();
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 120,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.",
+        overlayCardsEnabled: includeNextMark, overlayCardMarks: [1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    const schedule: AdSchedule = {
+      nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    mocks.getAdSchedule.mockResolvedValue({
+      fetched: false,
+      reason: "http_503",
+      detail: { status: 503, retryAfter },
+      schedule: null,
+    });
+    const object = objectFor("kanal-a");
+    await object.storeAdSchedule(schedule, new Date(dueAt).toISOString(), undefined, undefined, false);
+    await object.scheduleAdPrewarning(dueAt);
+
+    await object.alarm();
+
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: dueAt, nextAttemptAt: dueAt + delay, failures: 1 },
     });
   });
 
@@ -493,7 +569,7 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
 
       expect(accepted).toEqual(new Set([`ads-card:${nextAdAt}:5`, `ads-card:${nextAdAt}:1`]));
       expect(enqueue.mock.calls.map(([operationId]) => operationId)).toEqual([
-        `ads-card:${nextAdAt}:5`, `ads-card:${nextAdAt}:5`, `ads-card:${nextAdAt}:1`,
+        `ads-card:${nextAdAt}:5`, `ads-card:${nextAdAt}:1`,
       ]);
       expect(storageOf(object).values.get("channel:alarm_schedule")).not.toHaveProperty("ad_prewarning");
     } finally {
@@ -643,8 +719,12 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
 
     await object.scheduleAdPrewarning(dueAt);
     await object.alarm();
-    await object.storeAdSchedule(snoozedSchedule, "2026-09-24T12:00:01.000Z", undefined, undefined, false);
-    await object.scheduleAdPrewarning(Date.parse(snoozedSchedule.nextAdAt) - 5 * 60_000);
+    expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+      breakIdentity: firstNextAdAt,
+      taskIdentities: [`card:5:${firstNextAdAt}`],
+    });
+    await object.storeAdSchedule(snoozedSchedule, "2026-09-24T12:00:01.000Z");
+    expect(storageOf(object).values.has("ads:prewarning_done_tasks")).toBe(false);
     mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: snoozedSchedule });
     const replacementDueAt = Date.parse(snoozedSchedule.nextAdAt) - 5 * 60_000;
     vi.setSystemTime(replacementDueAt);
@@ -657,6 +737,10 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     ]);
     expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
       ad_prewarning: { deadline: replacementDueAt + 4 * 60_000 },
+    });
+    expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+      breakIdentity: snoozedSchedule.nextAdAt,
+      taskIdentities: [`card:5:${snoozedSchedule.nextAdAt}`],
     });
   });
 
@@ -1131,14 +1215,12 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
       // Something unrelated (e.g. a schedule refresh) clears the alarm and
       // re-arms it for the exact same occurrence. Without the claim staying
       // in place, this would look like a brand new occurrence and send again.
+      const diagnosticWrites = mocks.writeModuleDiagnostics.mock.calls.length;
       await object.clearAdPrewarning();
       await object.scheduleAdPrewarning(dueAt);
       await object.alarm();
       expect(fetchMock).toHaveBeenCalledOnce();
-      expect(mocks.writeModuleDiagnostics.mock.calls.at(-1)?.[5]).toMatchObject([
-        { code: "ads.prewarning.announced" },
-        { code: "host.chat.skipped", detail: { reason: "already_attempted" } },
-      ]);
+      expect(mocks.writeModuleDiagnostics.mock.calls).toHaveLength(diagnosticWrites);
 
       // A genuinely later occurrence -- a different due-at ms with a matching
       // later ad -- must still be able to send.

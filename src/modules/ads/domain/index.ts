@@ -49,8 +49,9 @@ export type AdsReminderTask =
   | { kind: "chat"; dueAtMs: number; nextAdAt: string }
   | { kind: "card"; dueAtMs: number; nextAdAt: string; minutes: number; operationId: string };
 
+/** Chat is one task per scheduled break even if its configured lead changes. */
 export const adsReminderTaskIdentity = (task: AdsReminderTask): string => task.kind === "chat"
-  ? `chat:${task.nextAdAt}:${String(task.dueAtMs)}`
+  ? `chat:${task.nextAdAt}`
   : `card:${String(task.minutes)}:${task.nextAdAt}`;
 
 type AdsReminderSchedule = Pick<AdPrewarningSchedule, "nextAdAt" | "lastAdAt">;
@@ -97,9 +98,9 @@ export const earliestPendingAdsReminderAt = (
   settings: Parameters<typeof adsReminderTasksForSchedule>[0],
   schedule: AdsReminderSchedule,
   nowAtMs: number,
-  excludedTaskIdentities: ReadonlySet<string> = new Set(),
+  completedTaskIdentities: ReadonlySet<string> = new Set(),
 ): number | null => pendingAdsReminderTasks(settings, schedule, nowAtMs)
-  .find((task) => !excludedTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
+  .find((task) => !completedTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
 
 const finiteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
