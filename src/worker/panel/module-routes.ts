@@ -913,6 +913,16 @@ moduleRouter.get("/api/channels/:channelId/modules/:moduleId/settings", async (c
       ...(storedSettings.waitingText === undefined ? { waitingText: localizedDefaults.waitingText } : {}),
       ...(storedSettings.requestAlertText === undefined ? { requestAlertText: localizedDefaults.requestAlertText } : {}),
     };
+  } else if (module.id === "ads" && typeof rawSettings === "object" && rawSettings !== null && !Array.isArray(rawSettings)) {
+    const storedSettings = rawSettings as Record<string, unknown>;
+    const localizedDefaults = typeof defaults === "object" && defaults !== null
+      ? defaults as Record<string, unknown>
+      : {};
+    settingsInput = {
+      ...storedSettings,
+      ...(storedSettings.overlayCardText === undefined ? { overlayCardText: localizedDefaults.overlayCardText } : {}),
+      ...(storedSettings.breakOverCardText === undefined ? { breakOverCardText: localizedDefaults.breakOverCardText } : {}),
+    };
   }
   const settings = (module.settingsReadSchema ?? module.settingsSchema).safeParse(settingsInput);
   if (!settings.success) return context.json({ error: "module_settings_invalid" }, 500);

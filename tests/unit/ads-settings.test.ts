@@ -56,6 +56,11 @@ describe("ad setting defaults", () => {
       automaticTarget: "source_only",
       manualTarget: "source_only",
       prewarningTarget: "source_only",
+      overlayCardsEnabled: false,
+      overlayCardMarks: [5, 1],
+      overlayCardText: "Werbung in {ads.minutes} Minuten. Bin gleich zurück!",
+      breakOverCardEnabled: false,
+      breakOverCardText: "Werbepause vorbei nach {ads.duration} Sekunden. Danke fürs Warten!",
     });
   });
 

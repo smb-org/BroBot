@@ -71,7 +71,7 @@ const viewCssByKind: readonly {
     nullLegacyConfig: { backgroundColor: null, textColor: null, secondaryColor: null, highlightColor: null, borderColor: null },
   },
   {
-    kind: "overlay_alerts.alert", cssPaths: ["../../src/modules/overlay_alerts/overlay/view.css"], rootClass: "overlay-alert", fallbacks: ["rgb(16 20 27 / 84%)", "#ffffff"], usesAccent: false,
+    kind: "overlay_alerts.alert", cssPaths: ["../../src/modules/overlay/alert-card.css"], rootClass: "overlay-alert", fallbacks: ["rgb(16 20 27 / 84%)", "#ffffff"], usesAccent: false,
     legacyColorFallbacks: ["var(--brobot-overlay-text-color, var(--overlay-alert-text-color, var(--brobot-overlay-legacy-text-color, #ffffff)))"],
     legacyConfig: { textColor: "#abcdef", fontSize: 56 },
     expectedLegacyDeclarations: ["--brobot-overlay-legacy-text-color: #abcdef", "--overlay-alert-font-size: 56px"],
@@ -188,7 +188,7 @@ describe("module view integration with shared overlay styles", () => {
   // Saved custom CSS may set the colour properties each view read before the Style tab existed.
   const oldColorProperties: readonly (readonly [string, readonly string[]])[] = [
     ["../../src/modules/emote_slots/overlay/slot.css", ["content-game-reel-background", "content-game-reel-border", "content-game-reel-highlight", "content-game-reel-secondary", "content-game-reel-text"]],
-    ["../../src/modules/overlay_alerts/overlay/view.css", ["overlay-alert-font-size", "overlay-alert-text-color"]],
+    ["../../src/modules/overlay/alert-card.css", ["overlay-alert-font-size", "overlay-alert-text-color"]],
     ["../../src/modules/quiz/overlay/view.css", ["quiz-accent", "quiz-background", "quiz-correct", "quiz-secondary", "quiz-text"]],
     ["../../src/modules/song_requests/overlay/view.css", ["now-playing-background", "now-playing-secondary", "now-playing-spotify", "now-playing-surface", "now-playing-tertiary", "now-playing-text"]],
     ["../../src/modules/statistics/overlay/view.css", ["word-counter-background", "word-counter-secondary", "word-counter-text"]],

@@ -27,6 +27,11 @@ const initialSettings: Record<string, unknown> = {
   leadSeconds: 60,
   prewarningText: "Werbung in {ads.seconds} Sekunden.",
   prewarningTarget: "source_only",
+  overlayCardsEnabled: false,
+  overlayCardMarks: [5, 1],
+  overlayCardText: "Werbung in {ads.minutes} Minuten.",
+  breakOverCardEnabled: false,
+  breakOverCardText: "Werbepause vorbei.",
 };
 const schedule = {
   schedule: { nextAdAt: null, duration: null, lastAdAt: null, prerollFreeTime: null, snoozeCount: 0, snoozeRefreshAt: null },

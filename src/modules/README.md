@@ -338,6 +338,15 @@ Label. Ändert sich eine Quelle oder die Kanalzeitzone, ruft der Host
 `onScheduleInputsChanged` der betroffenen Alarmdefinitionen mit
 `event_times` bzw. `channel_time_zone` auf; Verbraucher planen dort neu.
 
+### Werbung (`ads`)
+
+Chat-Vorwarnung und Overlay-Karten teilen einen Alarm. Karten sind zunächst
+ausgeschaltet; bei Aktivierung sind die Marken fünf und eine Minute vor der
+Werbepause gewählt. Snooze und neue Zeitpläne planen nur Marken der aktuellen
+Werbung. Die optionale Abschlusskarte wird aus Startzeit und Dauer des
+EventSub-Ereignisses geplant. Der Countdown im Overlay bietet Text, Ring und
+Balken; bestehende Textkonfigurationen bleiben im Textstil.
+
 ### Inhaltsprüfung (`validateTemplateContent`)
 
 **Zweck:** Ein Verbraucher von Textblöcken (etwa FAQ oder Timer) kann Änderungen

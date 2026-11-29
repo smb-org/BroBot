@@ -361,7 +361,7 @@ const ModuleSettingsEditorQuery = ({ module, channelId, canManageContent, langua
       subtitle={page.subtitle}
       {...(page.badges === undefined ? {} : { badges: page.badges })}
       icon={page.icon}
-      {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : {})}
+      {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : module.id === "ads" ? { className: "settings-page--ads" } : {})}
       active={page.active}
       onToggle={page.onToggle}
       switchDisabled={page.switchDisabled}
@@ -616,6 +616,7 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
         : fieldErrors}
       clampNumberOnBlur={module.id !== "emote_slots"}
       customContext={{ channelId, language, viewerIsBot, enabledModuleIds: page?.enabledModuleIds ?? [], rateLocked: slotRate?.status === "locked",
+        templateMetadata, templateMessages: copy.templateMessages, fieldTexts: copy.fields,
         rateLockReason: module.id === "emote_slots" ? emoteSlotsCatalog[language].panel.quoteFieldError : undefined,
         lastTouchedField: [...touchedFields].at(-1) }}
       disabled={pending}
@@ -641,6 +642,7 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
       variables={templateVariableOptions}
       templateMetadata={templateMetadata}
       templateMessages={copy.templateMessages}
+      customContext={{ language, templateMetadata, templateMessages: copy.templateMessages, fieldTexts: copy.fields }}
       readOnly
       enabledLabel={copy.enabledLabel}
       disabledLabel={copy.disabledLabel}
@@ -727,6 +729,20 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
                   : key === "symbols" && nestedField === "rarity"
                     ? copy.invalidMessage
                     : copy.fields[key]?.invalidError ?? copy.invalidMessage;
+        }
+      }
+    }
+    if (module.id === "ads") {
+      const parsed = module.settingsSchema.safeParse(currentValue);
+      if (!parsed.success) {
+        for (const issue of parsed.error.issues) {
+          const key = typeof issue.path[0] === "string" ? issue.path[0] : "overlayCardMarks";
+          if (errors[key] !== undefined) continue;
+          errors[key] = issue.message === "ad_card_mark_required"
+            ? copy.fields[key]?.invalidError ?? copy.invalidMessage
+            : issue.message === "message_text_missing"
+              ? copy.fields[key]?.requiredError ?? copy.invalidMessage
+              : copy.fields[key]?.invalidError ?? copy.invalidMessage;
         }
       }
     }
@@ -944,7 +960,7 @@ const LoadedModuleSettingsEditor = ({ module, channelId, canManageContent, langu
       onRemovePendingChange={setUrlRemovalPending}
       savingSettings={pending || urlRemovalPending} /> } : {})}
     icon={page.icon}
-    {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : {})}
+    {...(module.id === "belabox" ? { className: "settings-page--belabox" } : module.id === "emote_slots" ? { className: "settings-page--slot" } : module.id === "duel" ? { className: "settings-page--duel" } : module.id === "ads" ? { className: "settings-page--ads" } : {})}
     active={page.active}
     onToggle={page.onToggle}
     switchDisabled={page.switchDisabled || pending || urlRemovalPending}

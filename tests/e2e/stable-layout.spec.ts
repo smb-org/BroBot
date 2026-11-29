@@ -251,7 +251,7 @@ test("returning from a module keeps the live cockpit header at the same position
     }
     if (pathname === "/api/channels/stable-channel/modules/ads/settings") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({
-        settings: { automatic: "Ad break", manual: "Manual ad break", prewarning: false, leadSeconds: 60, prewarningText: "Ad break in {ads.seconds} seconds." },
+        settings: { automatic: "Ad break", manual: "Manual ad break", prewarning: false, leadSeconds: 60, prewarningText: "Ad break in {ads.seconds} seconds.", overlayCardsEnabled: false, overlayCardMarks: [5, 1], overlayCardText: "Ad in {ads.minutes} minutes", breakOverCardEnabled: false, breakOverCardText: "Ad break over" },
         revision: 1,
         variables: [],
       }) });

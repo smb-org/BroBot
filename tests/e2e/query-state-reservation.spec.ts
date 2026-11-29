@@ -69,6 +69,11 @@ const loadedSettings = {
   leadSeconds: 60,
   prewarningText: "Ad break in {ads.seconds} seconds.",
   prewarningTarget: "everyone",
+  overlayCardsEnabled: false,
+  overlayCardMarks: [5, 1],
+  overlayCardText: "Ad in {ads.minutes} minutes.",
+  breakOverCardEnabled: false,
+  breakOverCardText: "Ad break over.",
 };
 
 const routeDashboardApi = async (page: Page, allowSettingsRecovery: () => boolean, onSettingsRequest: () => void): Promise<void> => {

@@ -1,0 +1,69 @@
+@layer components.overlay {
+  .ads-countdown {
+    align-items: center;
+    justify-content: center;
+  }
+
+  .ads-countdown__timer {
+    position: relative;
+    display: flex;
+    width: fit-content;
+    max-width: 100%;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .ads-countdown__clock {
+    position: relative;
+    z-index: 1;
+  }
+
+  .ads-countdown--ring .ads-countdown__timer {
+    flex-direction: row;
+    gap: 0.4em;
+  }
+
+  .ads-countdown__ring {
+    flex: none;
+    width: 1.5em;
+    height: 1.5em;
+    overflow: visible;
+    color: var(--brobot-overlay-accent-color, currentColor);
+  }
+
+  .ads-countdown__ring-track,
+  .ads-countdown__ring-progress {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 5;
+  }
+
+  .ads-countdown__ring-track { opacity: 0.22; }
+  .ads-countdown__ring-progress { transform: rotate(-90deg); transform-origin: 50% 50%; }
+
+  .ads-countdown__bar-track {
+    display: block;
+    width: min(14em, 80vw);
+    height: 0.18em;
+    margin-bottom: 0.25em;
+    overflow: hidden;
+    border: 1px solid currentColor;
+    border-radius: var(--brobot-overlay-border-radius, var(--radius-control, 4px));
+  }
+
+  .ads-countdown__bar-progress {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--brobot-overlay-accent-color, currentColor);
+    transform: scaleX(var(--ads-countdown-fill, 0));
+    transform-origin: left center;
+    transition: transform 120ms linear;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ads-countdown__bar-progress { transition: none; }
+  }
+}

@@ -8,7 +8,7 @@ import {
   EVENTSUB_REPLAY_WINDOW_MILLISECONDS,
   EVENTSUB_TIMESTAMP_SKEW_TOLERANCE_MILLISECONDS,
 } from "./eventsub-constants";
-import { refreshAdPrewarning, isAdPrewarningTrigger } from "./ad-prewarning";
+import { refreshAdPrewarning, isAdPrewarningTrigger, scheduleAdBreakOverCard } from "./ad-prewarning";
 import { eventSubDefinitionForCondition } from "./eventsub-subscriptions";
 import { notifyCommittedResources } from "./panel-resources";
 import { revokeRealtimeUserFromAllChannels } from "./realtime";
@@ -370,6 +370,13 @@ eventSubRouter.post("/api/twitch/eventsub", async (context) => {
   try {
     await dispatchNotification();
     if (acknowledgeAfterDispatch) await rememberEventSubMessage(context.env.DB, messageId, now);
+    if (target.subscriptionType === "channel.ad_break.begin") {
+      try {
+        await scheduleAdBreakOverCard(context.env, target.channelId, target.payload);
+      } catch (error: unknown) {
+        console.error("Ad break end card could not be scheduled.", error);
+      }
+    }
     if (isAdPrewarningTrigger(target.subscriptionType)) {
       try {
         await refreshAdPrewarning(context.env, target.channelId, messageId, now);

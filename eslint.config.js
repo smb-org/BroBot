@@ -18,7 +18,8 @@ const tanstackBoundaryPattern = {
   message: "Import TanStack Query only from src/dashboard/data/.",
 };
 const overlayViewBoundaryPattern = {
-  regex: "(^|/)overlay(/|$)",
+  // The shared alert card is the one overlay file panels may render, so previews match the live overlay.
+  regex: "(^|/)overlay(?:/(?!AlertCard(?:\\.[^/]+)?$)|$)",
   message: "Panel views may not import overlay modules.",
 };
 const overlayEditorImportBoundaryPattern = {
@@ -28,6 +29,7 @@ const overlayEditorImportBoundaryPattern = {
 
 const moduleSharedImportPattern = [
   "(?:\\.\\./)+dashboard/(?:locale|ui|data)(?:\\.[^/]+)?",
+  "(?:\\.\\./)+overlay/AlertCard",
   "(?:\\.\\./)+contracts",
   "(?:\\.\\./)+repository",
   "(?:\\.\\./)+contract",
@@ -58,7 +60,7 @@ const moduleIsolationPatterns = [
 
 const moduleOverlayIsolationPatterns = [
   {
-    regex: "^\\.\\./(?:modules/|(?:\\.\\./)+modules/|(?!(?:(?:\\.\\./)+overlay/tally/OverlayTally|(?:\\.\\./)+dashboard/(?:locale|ui)(?:\\.[^/]+)?|(?:\\.\\./)+contracts|(?:\\.\\./)+contract|contract|contracts|domain|service|repository|adapters|overlay|panel)(?:\\.[^/]+)?(?:/|$))[^/]+(?:/|$))",
+    regex: "^\\.\\./(?:modules/|(?:\\.\\./)+modules/|(?!(?:(?:\\.\\./)+overlay/tally/OverlayTally|(?:\\.\\./)+overlay/AlertCard|(?:\\.\\./)+dashboard/(?:locale|ui)(?:\\.[^/]+)?|(?:\\.\\./)+contracts|(?:\\.\\./)+contract|contract|contracts|domain|service|repository|adapters|overlay|panel)(?:\\.[^/]+)?(?:/|$))[^/]+(?:/|$))",
     message: "Module dürfen kein anderes Modul importieren.",
   },
   ...moduleIsolationPatterns.slice(1),

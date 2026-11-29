@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement } from "react";
 
 import type { ModuleOverlayElementProps } from "../../contract";
+import { OverlayAlertCard } from "../../overlay/AlertCard";
 import { DEFAULT_OVERLAY_ALERT_CONFIG, parseOverlayAlertConfig, parseOverlayAlertQueueState } from "./state";
-
-import "./view.css";
 
 const useAuthorizedMediaUrl = (path: string | undefined, token: string | undefined): string | null => {
   const [mediaUrl, setMediaUrl] = useState<{ path: string; token: string; objectUrl: string } | null>(null);
@@ -86,12 +85,14 @@ const OverlayAlert = ({ config: rawConfig, state: rawState, now, mediaAccessToke
     "--overlay-alert-font-size": `${String(config.fontSize)}px`,
   } as CSSProperties;
 
-  return <section className={`overlay-alert${current.avatarUrl === undefined ? "" : " overlay-alert--avatar"}`} data-alert-id={current.operationId} style={style} role="status" aria-live="polite">
-    {current.avatarUrl === undefined ? null : <img className="overlay-alert__avatar" src={current.avatarUrl} alt="" />}
-    {imageUrl === null ? null : <img className="overlay-alert__image" src={imageUrl} alt="" />}
-    {current.text.length === 0 ? null : <p className="overlay-alert__text">{current.text}</p>}
-    {soundUrl === null ? null : <audio ref={audioRef} src={soundUrl} preload="auto" />}
-  </section>;
+  return <OverlayAlertCard
+    operationId={current.operationId}
+    text={current.text}
+    {...(current.avatarUrl === undefined ? {} : { avatarUrl: current.avatarUrl })}
+    {...(imageUrl === null ? {} : { imageUrl })}
+    {...(soundUrl === null ? {} : { audio: <audio ref={audioRef} src={soundUrl} preload="auto" /> })}
+    style={style}
+  />;
 };
 
 export default OverlayAlert;

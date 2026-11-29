@@ -997,6 +997,8 @@ export interface ModuleAlarmContext {
   quizOverlaySnapshot: ModuleQuizOverlaySnapshotAccess;
   /** Runs one registered module alarm synchronously through the channel Durable Object. */
   runModuleAlarm?: (handlerKey: string, alarmKey: string, invocation?: unknown) => Promise<unknown>;
+  /** Reconciles the ads module's existing shared prewarning alarm from its cached schedule. */
+  reconcileAdsPrewarningAlarm?: () => Promise<void>;
   /** Completes a previously authorized disable after module-owned cleanup finished. */
   completeDeferredModuleDisable?: () => Promise<boolean>;
   /** Adds the currently pending account welcome to a threaded game reply. */

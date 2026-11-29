@@ -1,6 +1,5 @@
-import type { BotModule, ModuleTemplateUsageSource } from "../contract";
-import { ADS_TEMPLATE_FIELDS, adsSettingsReadSchema, adsSettingsSchema } from "./contracts";
-import { DEFAULT_AUTOMATIC_TEXT, DEFAULT_MANUAL_TEXT, DEFAULT_PREWARNING_TEXT } from "./contracts/chat-defaults";
+import type { BotModule, ModuleAlarmDefinition, ModuleTemplateUsageSource } from "../contract";
+import { ADS_TEMPLATE_FIELDS, adsSettingsForLanguage, adsSettingsReadSchema, adsSettingsSchema } from "./contracts";
 import { processAdBreak } from "./service";
 import { adsRoutes } from "./routes";
 import { settingsVariableReferences } from "../contract";
@@ -12,6 +11,18 @@ import { adsEventTimeLabel } from "./contracts/language";
 import { adsImmediateActionTexts } from "./action-locale";
 
 const adsPanelIcon = { paths: ["M6 8h12v8H6z", "M9 8V6h6v2", "M9 12h6", "M9 16v2h6v-2"] } as const;
+const ADS_SETTINGS_CHANGED_HANDLER = "settings-changed";
+
+const adsSettingsChangedAlarm: ModuleAlarmDefinition = {
+  key: ADS_SETTINGS_CHANGED_HANDLER,
+  handle: async (context, alarmKey) => {
+    if (alarmKey !== "settings") return;
+    if (context.reconcileAdsPrewarningAlarm === undefined) {
+      throw new Error("Ads prewarning reconciliation is unavailable.");
+    }
+    await context.reconcileAdsPrewarningAlarm();
+  },
+};
 
 const templateUsageSources = async (db: D1Database, channelId: string): Promise<readonly ModuleTemplateUsageSource[]> => {
   const row = await db.prepare("SELECT settings FROM channel_modules WHERE channel_id = ? AND module_id = ?")
@@ -20,7 +31,7 @@ const templateUsageSources = async (db: D1Database, channelId: string): Promise<
   let settings: unknown;
   try { settings = JSON.parse(row.settings) as unknown; } catch { return []; }
   if (typeof settings !== "object" || settings === null || Array.isArray(settings)) return [];
-  return (["automatic", "manual", "prewarningText"] as const).flatMap((field) => {
+  return (["automatic", "manual", "prewarningText", "overlayCardText", "breakOverCardText"] as const).flatMap((field) => {
     const text: unknown = Reflect.get(settings, field);
     return typeof text === "string" ? [{ text, kind: "event" as const, label: `ads.${field}` }] : [];
   });
@@ -38,16 +49,9 @@ export const adsModule: BotModule<typeof adsSettingsSchema> = {
   templateFields: ADS_TEMPLATE_FIELDS,
   templateContext: "system",
   templateUsageSources,
-  variableReferences: settingsVariableReferences("ads", ["automatic", "manual", "prewarningText"]),
-  defaultSettings: {
-    automatic: DEFAULT_AUTOMATIC_TEXT,
-    manual: DEFAULT_MANUAL_TEXT,
-    automaticTarget: "source_only",
-    manualTarget: "source_only",
-    leadSeconds: 60,
-    prewarningText: DEFAULT_PREWARNING_TEXT,
-    prewarningTarget: "source_only",
-  },
+  variableReferences: settingsVariableReferences("ads", ["automatic", "manual", "prewarningText", "overlayCardText", "breakOverCardText"]),
+  defaultSettings: adsSettingsForLanguage("de"),
+  defaultSettingsForLanguage: adsSettingsForLanguage,
   broadcasterScopes: ["channel:read:ads"],
   eventTimeSources: [{
     id: "next_ad_break",
@@ -60,6 +64,8 @@ export const adsModule: BotModule<typeof adsSettingsSchema> = {
   }],
   eventSubTypes: ["stream.online", "channel.ad_break.begin"],
   routes: adsRoutes,
+  alarms: [adsSettingsChangedAlarm],
+  settingsChangedAlarm: { handlerKey: ADS_SETTINGS_CHANGED_HANDLER, alarmKey: "settings" },
   panel: () => import("./panel"),
   liveTile: {
     load: async (channelId, signal) => {

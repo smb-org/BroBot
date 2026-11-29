@@ -9,6 +9,30 @@
   .module-stack .ads-snooze-result-slot { row-gap: 2px; }
   .module-stack .ui-load-state__content > .config-section + .config-section { margin-top: var(--s5); }
   .module-stack .ui-load-state__content > .config-section.ads-recent-section { margin-top: var(--s3); }
+  .ads-card-marks { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  .ads-card-marks__option {
+    min-width: 48px;
+    min-height: 32px;
+    padding: 0 var(--s2);
+    border: 1px solid var(--color-border-control);
+    border-radius: var(--radius-control);
+    background: var(--color-well);
+    color: var(--color-text-2);
+    cursor: pointer;
+  }
+  .ads-card-marks__option[aria-pressed="true"] {
+    border-color: var(--color-brand-border);
+    background: var(--color-selection-surface);
+    color: var(--color-text);
+  }
+  .ads-card-marks__option:disabled { cursor: not-allowed; }
+  /* The reserved lock-reason line under a switch only stacks a second empty gap before the next field. */
+  .settings-page--ads .ui-switch-row > .ui-locked-reason--reserved,
+  .settings-page--ads .ui-switch-row + .ui-field__error:has(> [aria-hidden="true"]) { display: none; }
+  .ads-card-text-field .template-text-field textarea.template-text-field__input { min-height: 68px; field-sizing: content; }
+  .ads-card-text-field { box-sizing: border-box; display: grid; width: 100%; min-width: 0; gap: var(--s2); }
+  .ads-card-preview { width: min(100%, 270px); height: 112px; overflow: hidden; }
+  .ads-card-preview__label { display: block; margin-bottom: var(--s1); color: var(--color-text-3); line-height: 16px; }
   .ads-recent-list-slot { box-sizing: border-box; height: calc(var(--s10) * 3); overflow-y: auto; }
   .ads-recent-list-slot > .empty-state { box-sizing: border-box; height: 100%; min-height: 0; margin: 0; }
   .ads-recent-list-slot__table { height: 100%; overflow-y: auto; }

@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import AdsCountdown from "../../src/modules/ads/overlay/countdown";
+import { adsOverlayElements } from "../../src/modules/ads/overlay/element";
 import { DisabledFieldReasonContext } from "../../src/dashboard/ui/DisabledFieldReason";
 import AdsCountdownEditor from "../../src/modules/ads/overlay/countdown-editor";
 
@@ -50,6 +51,42 @@ describe("ads countdown overlay element", () => {
     expect(screen.getByText("Werbung läuft · 0:05")).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(document.querySelector(".brobot-module-text")).toBeNull();
+  });
+
+  it("keeps the clock text visible and draws a full-to-empty ring over the last ten minutes", () => {
+    const view = render(<AdsCountdown config={{ timerStyle: "ring" }} state={scheduleState({
+      nextAdAt: "2026-09-25T12:15:00.000Z",
+      serverNow: "2026-09-25T12:00:00.000Z",
+    })} now={0} language="en" />);
+
+    expect(screen.getByText("Ad in 15:00")).toBeInTheDocument();
+    expect(document.querySelector(".ads-countdown__ring-progress")?.getAttribute("stroke-dashoffset")).toBe("0");
+    view.rerender(<AdsCountdown config={{ timerStyle: "ring" }} state={scheduleState({
+      nextAdAt: "2026-09-25T12:15:00.000Z",
+      serverNow: "2026-09-25T12:10:00.000Z",
+    })} now={0} language="en" />);
+    expect(document.querySelector(".ads-countdown__ring-progress")?.getAttribute("stroke-dashoffset")).toBe("50");
+  });
+
+  it("draws a bar from the remaining ad-break duration while keeping m:ss visible", () => {
+    render(<AdsCountdown config={{ timerStyle: "bar" }} state={scheduleState({
+      nextAdAt: "2026-09-25T12:00:00.000Z",
+      duration: 180,
+      serverNow: "2026-09-25T12:01:30.000Z",
+    })} now={0} language="en" />);
+
+    expect(screen.getByText("Ad running · 1:30")).toBeInTheDocument();
+    expect(document.querySelector<HTMLElement>(".ads-countdown__bar-progress")?.style.getPropertyValue("--ads-countdown-fill"))
+      .toBe("0.5");
+  });
+
+  it("accepts the old countdown config and defaults to text style", () => {
+    const element = adsOverlayElements[0];
+    if (element === undefined) throw new Error("countdown element missing");
+
+    expect(element.configVersion).toBe(3);
+    expect(element.parseConfig({ showSnoozeInfo: true })).toEqual({ showSnoozeInfo: true, timerStyle: "text" });
+    expect(element.parseConfig({ showSnoozeInfo: true, timerStyle: "ring" })).toEqual({ showSnoozeInfo: true, timerStyle: "ring" });
   });
 
   it("hides after the ad starts when Twitch has no duration", async () => {

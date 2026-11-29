@@ -25,6 +25,83 @@ export const renderPrewarningText = (
   values: TemplateValues<typeof ADS_TEMPLATE_FIELDS.prewarningText>,
 ): string => renderTemplate(template, values);
 
+export const renderAdCardText = (
+  template: string,
+  minutes: number,
+  values: { seconds?: number; duration?: number } = {},
+): string => renderTemplate(template, {
+  "ads.minutes": minutes,
+  "ads.seconds": values.seconds ?? minutes * 60,
+  "ads.duration": values.duration ?? 90,
+});
+
+export const renderBreakOverCardText = (template: string, durationSeconds: number): string =>
+  renderTemplate(template, { "ads.duration": durationSeconds });
+
+export const adCardOperationId = (nextAdAt: string, minutes: number): string =>
+  `ads-card:${nextAdAt}:${String(minutes)}`;
+
+export const adBreakOverOperationId = (startedAt: string): string => `ads-break-over:${startedAt}`;
+
+export const MINIMUM_AD_REMINDER_LEAD_MS = 5_000;
+
+export type AdsReminderTask =
+  | { kind: "chat"; dueAtMs: number; nextAdAt: string }
+  | { kind: "card"; dueAtMs: number; nextAdAt: string; minutes: number; operationId: string };
+
+/** Chat is one task per scheduled break even if its configured lead changes. */
+export const adsReminderTaskIdentity = (task: AdsReminderTask): string => task.kind === "chat"
+  ? `chat:${task.nextAdAt}`
+  : `card:${String(task.minutes)}:${task.nextAdAt}`;
+
+type AdsReminderSchedule = Pick<AdPrewarningSchedule, "nextAdAt" | "lastAdAt">;
+
+/** Builds the schedule-identity-bound chat and overlay reminders in time order. */
+export const adsReminderTasksForSchedule = (
+  settings: Pick<AdsSettings, "leadSeconds" | "prewarningText" | "prewarningTextEnabled" | "overlayCardsEnabled" | "overlayCardMarks" | "overlayCardText">,
+  schedule: AdsReminderSchedule,
+): AdsReminderTask[] => {
+  const nextAdAtMs = dateMs(schedule.nextAdAt);
+  if (nextAdAtMs === null || schedule.nextAdAt === null) return [];
+  const tasks: AdsReminderTask[] = [];
+  if (isMessageEnabled(settings, "prewarningText", "prewarningTextEnabled")) {
+    tasks.push({ kind: "chat", dueAtMs: nextAdAtMs - settings.leadSeconds * 1_000, nextAdAt: schedule.nextAdAt });
+  }
+  if (settings.overlayCardsEnabled && settings.overlayCardText.trim().length > 0) {
+    for (const minutes of settings.overlayCardMarks) {
+      tasks.push({
+        kind: "card",
+        dueAtMs: nextAdAtMs - minutes * 60_000,
+        nextAdAt: schedule.nextAdAt,
+        minutes,
+        operationId: adCardOperationId(schedule.nextAdAt, minutes),
+      });
+    }
+  }
+  const lastAdAtMs = dateMs(schedule.lastAdAt);
+  return tasks
+    .filter((task) => lastAdAtMs === null || task.dueAtMs > lastAdAtMs)
+    .sort((left, right) => left.dueAtMs - right.dueAtMs);
+};
+
+/** Keeps chat eligible until the break is imminent while dropping missed card marks. */
+export const pendingAdsReminderTasks = (
+  settings: Parameters<typeof adsReminderTasksForSchedule>[0],
+  schedule: AdsReminderSchedule,
+  nowAtMs: number,
+): AdsReminderTask[] => adsReminderTasksForSchedule(settings, schedule)
+  .filter((task) => task.kind === "chat"
+    ? (dateMs(task.nextAdAt) ?? Number.NEGATIVE_INFINITY) - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS
+    : task.dueAtMs - nowAtMs >= MINIMUM_AD_REMINDER_LEAD_MS);
+
+export const earliestPendingAdsReminderAt = (
+  settings: Parameters<typeof adsReminderTasksForSchedule>[0],
+  schedule: AdsReminderSchedule,
+  nowAtMs: number,
+  completedTaskIdentities: ReadonlySet<string> = new Set(),
+): number | null => pendingAdsReminderTasks(settings, schedule, nowAtMs)
+  .find((task) => !completedTaskIdentities.has(adsReminderTaskIdentity(task)))?.dueAtMs ?? null;
+
 const finiteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 

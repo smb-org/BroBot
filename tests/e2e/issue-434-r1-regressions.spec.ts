@@ -17,6 +17,11 @@ const adsSettings = {
   leadSeconds: 60,
   prewarningText: "Werbung in {ads.seconds} Sekunden.",
   prewarningTarget: "source_only",
+  overlayCardsEnabled: false,
+  overlayCardMarks: [5, 1],
+  overlayCardText: "Werbung in {ads.minutes} Minuten.",
+  breakOverCardEnabled: false,
+  breakOverCardText: "Werbepause vorbei.",
 };
 const raidSettings = {
   shoutoutEnabled: true,

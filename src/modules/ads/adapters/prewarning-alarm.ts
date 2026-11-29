@@ -1,7 +1,8 @@
 import type { ModuleRouteVariables } from "../contract";
 import { isMessageEnabled } from "../../../contracts/message-enabled";
 import type { AdsScheduleResponse } from "../contracts";
-import { adsSettingsReadSchema } from "../contracts";
+import { adsSettingsForLanguage, adsSettingsReadSchema } from "../contracts";
+import { earliestPendingAdsReminderAt } from "../domain";
 
 const WARNING_SCOPE = "channel:read:ads";
 
@@ -43,6 +44,8 @@ export const refreshAdPrewarningAlarm = async (
   broadcasterHasScope: ModuleRouteVariables["broadcasterHasScope"],
   schedulerOverride?: AdPrewarningScheduler | null,
   grantedScopes?: readonly string[],
+  asOf?: string,
+  completedTaskIdentities: ReadonlySet<string> = new Set(),
 ): Promise<void> => {
   const scheduler = schedulerOverride === undefined ? schedulerFor(environment, channelId) : schedulerOverride;
   const row = await environment.DB.prepare(
@@ -62,11 +65,17 @@ export const refreshAdPrewarningAlarm = async (
     await clearPrewarning(scheduler);
     return;
   }
-  const settings = adsSettingsReadSchema.safeParse(rawSettings);
+  const language = (await environment.DB.prepare("SELECT language FROM channels WHERE channel_id = ?")
+    .bind(channelId).first<{ language: string | null }>())?.language === "en" ? "en" : "de";
+  const settings = adsSettingsReadSchema.safeParse({
+    ...adsSettingsForLanguage(language),
+    ...(typeof rawSettings === "object" && rawSettings !== null && !Array.isArray(rawSettings) ? rawSettings : {}),
+  });
   const warningScopeAvailable = grantedScopes === undefined
     ? await broadcasterHasScope(environment.DB, channelId, WARNING_SCOPE)
     : grantedScopes.includes(WARNING_SCOPE);
-  if (!settings.success || !isMessageEnabled(settings.data, "prewarningText", "prewarningTextEnabled") || !warningScopeAvailable) {
+  const remindersEnabled = settings.success && (isMessageEnabled(settings.data, "prewarningText", "prewarningTextEnabled") || settings.data.overlayCardsEnabled);
+  if (!settings.success || !remindersEnabled || !warningScopeAvailable) {
     await clearPrewarning(scheduler);
     return;
   }
@@ -80,5 +89,13 @@ export const refreshAdPrewarningAlarm = async (
     await clearPrewarning(scheduler);
     return;
   }
-  await scheduler?.schedule(nextAdAtMs - settings.data.leadSeconds * 1000);
+  const nowAtMs = asOf === undefined ? Date.now() : Date.parse(asOf);
+  const dueAtMs = earliestPendingAdsReminderAt(
+    settings.data,
+    schedule,
+    Number.isFinite(nowAtMs) ? nowAtMs : Date.now(),
+    completedTaskIdentities,
+  );
+  if (dueAtMs === null) await clearPrewarning(scheduler);
+  else await scheduler?.schedule(dueAtMs);
 };

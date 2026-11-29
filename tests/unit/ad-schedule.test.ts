@@ -166,6 +166,65 @@ describe("Twitch ad schedule", () => {
     });
   });
 
+  it("preserves Retry-After for a retryable 503 schedule failure", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ message: "Service Unavailable" }),
+      { status: 503, headers: { "Retry-After": "30" } },
+    ));
+
+    await expect(getAdSchedule(environment(), "kanal-a", "2026-09-21T11:00:00.000Z", getAppAccessToken, helixRequest, fetcher)).resolves.toEqual({
+      fetched: false,
+      reason: "http_503",
+      detail: { status: 503, twitchMessage: "Service Unavailable", retryAfter: now + 30_000 },
+      schedule: null,
+    });
+  });
+
+  it.each([
+    ["oversized seconds", "2147483647", 1_800_000_000_000 + 2_147_483_647_000],
+    ["far-future HTTP-date", "Fri, 01 Jan 2100 00:00:00 GMT", Date.parse("Fri, 01 Jan 2100 00:00:00 GMT")],
+  ] as const)("forwards a %s Retry-After timestamp for the dispatcher to bound", async (_label, value, retryAfter) => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ message: "Service Unavailable" }),
+      { status: 503, headers: { "Retry-After": value } },
+    ));
+
+    await expect(getAdSchedule(environment(), "kanal-a", "2026-09-21T11:00:00.000Z", getAppAccessToken, helixRequest, fetcher)).resolves.toMatchObject({
+      fetched: false,
+      reason: "http_503",
+      detail: { status: 503, retryAfter },
+    });
+  });
+
+  it("leaves a negative Retry-After as a past timestamp for the dispatcher to ignore", async () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ message: "Service Unavailable" }),
+      { status: 503, headers: { "Retry-After": "-1" } },
+    ));
+
+    const result = await getAdSchedule(environment(), "kanal-a", "2026-09-21T11:00:00.000Z", getAppAccessToken, helixRequest, fetcher);
+
+    const retryAfter = result.detail.retryAfter;
+    expect(typeof retryAfter !== "number" || retryAfter < now).toBe(true);
+  });
+
+  it("ignores an invalid Retry-After header", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(
+      JSON.stringify({ message: "Service Unavailable" }),
+      { status: 503, headers: { "Retry-After": "not-a-date" } },
+    ));
+
+    const result = await getAdSchedule(environment(), "kanal-a", "2026-09-21T11:00:00.000Z", getAppAccessToken, helixRequest, fetcher);
+
+    expect(result.detail).not.toHaveProperty("retryAfter");
+  });
+
   it("snoozes the next ad with the app token and returns the new schedule", async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify({
       data: [{

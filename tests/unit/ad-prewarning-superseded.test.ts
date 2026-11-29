@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const channelLanguageDatabase = {
+  prepare: () => ({ bind: () => ({ first: () => Promise.resolve(null) }) }),
+} as unknown as D1Database;
+
 const mocks = vi.hoisted(() => ({
   getChannelModuleForChannel: vi.fn(),
   moduleBroadcasterScopeState: vi.fn(),
@@ -52,10 +56,14 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockImplementationOnce(() => new Promise((resolve) => { resolveFetch = resolve; }));
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const scheduled: number[] = [];
+    const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
     const scheduler: AdScheduler = {
-      schedule: (dueAtMs) => { scheduled.push(dueAtMs); return Promise.resolve(); },
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
+      reconcileAfterRun: (completion) => {
+        reconciled.push({ schedule: currentSchedule, ...(completion === undefined ? {} : { completion }) });
+        return Promise.resolve();
+      },
       readScheduleGeneration: () => Promise.resolve(generation),
       readSchedule: () => Promise.resolve(currentSchedule),
       // Match the alarm adapter's old behavior: await the guarded save but
@@ -72,7 +80,7 @@ describe("ad prewarning schedule generations", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };
@@ -94,7 +102,7 @@ describe("ad prewarning schedule generations", () => {
     await processing;
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(scheduled).toEqual([Date.parse("2026-09-24T12:19:00.000Z")]);
+    expect(reconciled).toEqual([{ schedule: snoozed }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);
@@ -127,20 +135,27 @@ describe("ad prewarning schedule generations", () => {
     mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: original });
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
-    const scheduled: number[] = [];
+    const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
+    let scheduleReads = 0;
     const scheduler: AdScheduler = {
-      schedule: (dueAtMs) => { scheduled.push(dueAtMs); return Promise.resolve(); },
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
+      reconcileAfterRun: (completion) => {
+        reconciled.push({ schedule: snoozed,...(completion === undefined ? {} : { completion }) });
+        return Promise.resolve();
+      },
       readScheduleGeneration: () => Promise.resolve(1),
       // The fetch-and-store step above already landed the original schedule
       // (matching generation, no race there). A snooze then completes in the
       // window between that decision and the chat send: the cache this read
       // resolves against has already moved on.
-      readSchedule: () => Promise.resolve(snoozed),
+      // The run's first (cached) read still sees the original break; every
+      // later read sees the snooze.
+      readSchedule: () => Promise.resolve(++scheduleReads === 1 ? original : snoozed),
       storeSchedule: (schedule) => Promise.resolve(schedule),
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };
@@ -156,7 +171,7 @@ describe("ad prewarning schedule generations", () => {
     );
 
     expect(mocks.sendChatMessage).not.toHaveBeenCalled();
-    expect(scheduled).toEqual([Date.parse("2026-09-24T12:19:00.000Z")]);
+    expect(reconciled).toEqual([{ schedule: snoozed }]);
     expect(mocks.writeModuleDiagnostics.mock.calls[0]?.[5]).toMatchObject([
       { code: "ads.prewarning.rescheduled" },
     ]);
@@ -200,8 +215,8 @@ describe("ad prewarning schedule generations", () => {
       return { sent: true, truncated: false, reason: null, detail: {} };
     });
     const scheduler: AdScheduler = {
-      schedule: () => Promise.resolve(),
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
       readScheduleGeneration: () => Promise.resolve(1),
       readSchedule: () => Promise.resolve(schedule),
       storeSchedule: (freshSchedule) => Promise.resolve(freshSchedule),
@@ -213,7 +228,7 @@ describe("ad prewarning schedule generations", () => {
       },
     };
     const environment = {
-      DB: {} as D1Database,
+      DB: channelLanguageDatabase,
       TWITCH_CLIENT_ID: "client",
       TWITCH_CLIENT_SECRET: "secret",
     };

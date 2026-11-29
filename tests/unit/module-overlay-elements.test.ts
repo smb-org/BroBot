@@ -51,14 +51,14 @@ describe("module overlay element declarations", () => {
 
     expect(countdown).toMatchObject({
       kind: "ads.countdown",
-      configVersion: 2,
+      configVersion: 3,
       defaultSize: { width: 300, height: 96 },
-      defaultConfig: { showSnoozeInfo: false },
+      defaultConfig: { showSnoozeInfo: false, timerStyle: "text" },
     });
     expect(typeof countdown?.parseConfig).toBe("function");
     expect(typeof countdown?.load).toBe("function");
     expect(typeof countdown?.initialState).toBe("function");
-    expect(countdown?.parseConfig({})).toEqual({ showSnoozeInfo: false });
+    expect(countdown?.parseConfig({})).toEqual({ showSnoozeInfo: false, timerStyle: "text" });
     expect(countdown?.parseConfig({ showSnoozeInfo: true })).toMatchObject({ showSnoozeInfo: true });
     expect(countdown?.parseConfig({ showSnoozeInfo: "yes" })).toBeNull();
     expect(countdown?.parseConfig({ html: "<b>unsafe</b>" })).toBeNull();

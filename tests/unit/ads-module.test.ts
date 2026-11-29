@@ -106,6 +106,7 @@ describe("ads module", () => {
       started_at: "2026-09-20T10:00:00.000Z",
       is_automatic: false,
     }, {
+      ...adsModule.defaultSettings,
       automatic: "auto",
       manual: "Pause läuft",
       prewarning: true,
@@ -122,6 +123,7 @@ describe("ads module", () => {
       started_at: "2026-09-20T10:00:00.000Z",
       is_automatic: false,
     }, {
+      ...adsModule.defaultSettings,
       automatic: "auto {ads.duration}",
       manual: "Pause {dauer}",
       prewarning: true,
