@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { runInDurableObject } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createCsrfToken } from "../../src/worker/auth/csrf";
@@ -307,14 +307,22 @@ describe("module activation schedule RPCs", () => {
       insertDiscordGrant(state, guildId, discordUserId, twitchUserId, roleId);
     });
 
-    const methods: string[] = [];
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input, init) => {
+    const discordFetchStub = (recordRequest?: (method: string, url: string) => void): typeof fetch => vi.fn<typeof fetch>((input, init) => {
       const method = input instanceof Request ? input.method : init?.method ?? "GET";
-      methods.push(method);
+      const url = input instanceof Request ? input.url : String(input);
+      recordRequest?.(method, url);
       return Promise.resolve(method === "DELETE"
         ? new Response(null, { status: 204 })
         : Response.json({ user: { id: discordUserId }, roles: [roleId], joined_at: "2026-11-20T18:30:00.000000+00:00" }));
-    }));
+    });
+    // Finish any reconciliation already queued by ChannelObject setup before
+    // measuring the rejected disconnect request's external API calls.
+    vi.stubGlobal("fetch", discordFetchStub());
+    await runDurableObjectAlarm(stub);
+    await stub.discordChannelState();
+
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", discordFetchStub((method, url) => { requests.push(`${method} ${url}`); }));
 
     let signalBodyRead!: () => void;
     let releaseBody!: () => void;
@@ -354,7 +362,7 @@ describe("module activation schedule RPCs", () => {
     await expect(database.prepare(
       "SELECT guild_id, connected_at FROM discord_guilds WHERE channel_id = ?",
     ).bind(channelId).first()).resolves.toEqual({ guild_id: guildId, connected_at: connectedAt });
-    expect(methods).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   it("fences an empty Discord teardown canceled before its disable request resumes", async () => {
