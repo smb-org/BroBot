@@ -274,12 +274,9 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     expect(enqueue).toHaveBeenCalledWith("ads-card:2026-09-24T12:01:00.000Z:1", {
       text: "Ad in 1 minutes.", durationSeconds: 5, volumePercent: 0,
     });
-    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
-      ad_prewarning: { deadline: chatDueAt },
-    });
-
-    await object.alarm();
-
+    // The delayed alarm wakes after the chat mark too, so it handles both
+    // overdue tasks in one run instead of leaving the chat mark behind.
+    expect(chatDueAt).toBeLessThan(Date.now());
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(mocks.writeModuleDiagnostics.mock.calls.at(-1)?.[5]).toMatchObject([
       { code: "ads.prewarning.announced" },
@@ -473,6 +470,162 @@ describe("ad prewarning retry through ChannelObject.alarm()", () => {
     await restartedObject.alarm();
     expect(mocks.getAdSchedule).toHaveBeenCalledTimes(2);
     expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a terminal completion when its diagnostic write fails", async () => {
+    vi.useFakeTimers();
+    const dueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const nextAdAt = new Date(dueAt + 60_000).toISOString();
+    vi.setSystemTime(dueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 60,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.getAdSchedule.mockResolvedValueOnce({ fetched: false, reason: "http_403", detail: { status: 403 }, schedule: null })
+      .mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule: {
+        nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+      } satisfies AdSchedule });
+    mocks.writeModuleDiagnostics.mockRejectedValueOnce(new Error("diagnostics unavailable"));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const object = objectFor("kanal-a");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await object.storeAdSchedule({
+        nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+      }, new Date(dueAt).toISOString(), undefined, undefined, false);
+      await object.scheduleAdPrewarning(dueAt);
+      await object.alarm();
+
+      expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+        breakIdentity: nextAdAt,
+        taskIdentities: [`chat:${nextAdAt}`],
+      });
+      expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+
+      vi.setSystemTime(dueAt + 5_000);
+      await object.alarm();
+
+      expect(mocks.getAdSchedule).toHaveBeenCalledOnce();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mocks.writeModuleDiagnostics).toHaveBeenCalledOnce();
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("does not resend a card after the chat retry throws", async () => {
+    vi.useFakeTimers();
+    const chatDueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const cardDueAt = chatDueAt + 60_000;
+    const nextAdAt = new Date(chatDueAt + 2 * 60_000).toISOString();
+    vi.setSystemTime(cardDueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 120,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.",
+        overlayCardsEnabled: true, overlayCardMarks: [1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    const schedule: AdSchedule = {
+      nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    mocks.getAdSchedule.mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    mocks.getBotIdentity.mockRejectedValueOnce(new Error("identity lookup unavailable"))
+      .mockResolvedValue({ userId: "bot-1" });
+    mocks.getAppAccessToken.mockResolvedValue("app-token");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ is_sent: true, message_id: "message-1" }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      await object.storeAdSchedule(schedule, new Date(chatDueAt).toISOString(), undefined, undefined, false);
+      await object.scheduleAdPrewarning(chatDueAt);
+      await object.alarm();
+
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+        breakIdentity: nextAdAt,
+        taskIdentities: [`card:1:${nextAdAt}`],
+      });
+
+      vi.setSystemTime(cardDueAt + 5_000);
+      await object.alarm();
+
+      expect(enqueue).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+        breakIdentity: nextAdAt,
+        taskIdentities: [`card:1:${nextAdAt}`, `chat:${nextAdAt}`],
+      });
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it("delivers every task due when a clamped Retry-After wakes the dispatcher", async () => {
+    vi.useFakeTimers();
+    const chatDueAt = Date.parse("2026-09-24T12:00:00.000Z");
+    const cardDueAt = chatDueAt + 60_000;
+    const nextAdAt = new Date(chatDueAt + 2 * 60_000).toISOString();
+    vi.setSystemTime(chatDueAt);
+    mocks.getChannelModuleForChannel.mockResolvedValue({
+      channelId: "kanal-a", moduleId: "ads", enabled: true, revision: 1,
+      settings: JSON.stringify({ automatic: "auto", manual: "manual", leadSeconds: 120,
+        prewarningTextEnabled: true, prewarningText: "Ad in {ads.seconds} seconds.",
+        overlayCardsEnabled: true, overlayCardMarks: [1], overlayCardText: "Ad in {ads.minutes} minutes." }),
+    });
+    mocks.moduleBroadcasterScopeState.mockResolvedValue({ required: ["channel:read:ads"], missing: [] });
+    mocks.writeModuleDiagnostics.mockResolvedValue([]);
+    const schedule: AdSchedule = {
+      nextAdAt, duration: 60, lastAdAt: null, prerollFreeTime: 120, snoozeCount: 0, snoozeRefreshAt: null,
+    };
+    mocks.getAdSchedule.mockResolvedValueOnce({
+      fetched: false,
+      reason: "http_503",
+      detail: { status: 503, retryAfter: chatDueAt + 10 * 60_000 },
+      schedule: null,
+    }).mockResolvedValue({ fetched: true, reason: null, detail: {}, schedule });
+    mocks.getBotIdentity.mockResolvedValue({ userId: "bot-1" });
+    mocks.getAppAccessToken.mockResolvedValue("app-token");
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: [{ is_sent: true, message_id: "message-1" }],
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const object = objectFor("kanal-a");
+    const enqueue = vi.fn().mockResolvedValue("enqueued");
+    (object as unknown as { enqueueOverlayAlert: typeof enqueue }).enqueueOverlayAlert = enqueue;
+
+    await object.storeAdSchedule(schedule, new Date(chatDueAt).toISOString(), undefined, undefined, false);
+    await object.scheduleAdPrewarning(chatDueAt);
+    await object.alarm();
+
+    expect(storageOf(object).values.get("channel:alarm_schedule")).toMatchObject({
+      ad_prewarning: { deadline: chatDueAt, nextAttemptAt: cardDueAt, failures: 1 },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    vi.setSystemTime(cardDueAt);
+    await object.alarm();
+
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledWith(`ads-card:${nextAdAt}:1`, expect.any(Object));
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(storageOf(object).values.get("ads:prewarning_done_tasks")).toEqual({
+      breakIdentity: nextAdAt,
+      taskIdentities: [`card:1:${nextAdAt}`, `chat:${nextAdAt}`],
+    });
   });
 
   it.each([

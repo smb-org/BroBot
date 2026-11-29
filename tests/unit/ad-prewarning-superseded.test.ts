@@ -59,6 +59,7 @@ describe("ad prewarning schedule generations", () => {
     const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
     const scheduler: AdScheduler = {
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
       reconcileAfterRun: (completion) => {
         reconciled.push({ schedule: currentSchedule, ...(completion === undefined ? {} : { completion }) });
         return Promise.resolve();
@@ -135,10 +136,12 @@ describe("ad prewarning schedule generations", () => {
     mocks.writeModuleDiagnostics.mockResolvedValue([]);
     mocks.sendChatMessage.mockResolvedValue({ sent: true, truncated: false, reason: null, detail: {} });
     const reconciled: Array<{ schedule: AdSchedule; completion?: { breakIdentity: string; taskIdentities: readonly string[] } }> = [];
+    let scheduleReads = 0;
     const scheduler: AdScheduler = {
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
       reconcileAfterRun: (completion) => {
-        reconciled.push({ schedule: snoozed, ...(completion === undefined ? {} : { completion }) });
+        reconciled.push({ schedule: snoozed,...(completion === undefined ? {} : { completion }) });
         return Promise.resolve();
       },
       readScheduleGeneration: () => Promise.resolve(1),
@@ -146,7 +149,9 @@ describe("ad prewarning schedule generations", () => {
       // (matching generation, no race there). A snooze then completes in the
       // window between that decision and the chat send: the cache this read
       // resolves against has already moved on.
-      readSchedule: () => Promise.resolve(snoozed),
+      // The run's first (cached) read still sees the original break; every
+      // later read sees the snooze.
+      readSchedule: () => Promise.resolve(++scheduleReads === 1 ? original : snoozed),
       storeSchedule: (schedule) => Promise.resolve(schedule),
     };
     const environment = {
@@ -211,6 +216,7 @@ describe("ad prewarning schedule generations", () => {
     });
     const scheduler: AdScheduler = {
       clear: () => Promise.resolve(),
+      recordCompletion: () => Promise.resolve(),
       readScheduleGeneration: () => Promise.resolve(1),
       readSchedule: () => Promise.resolve(schedule),
       storeSchedule: (freshSchedule) => Promise.resolve(freshSchedule),
