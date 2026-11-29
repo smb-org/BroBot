@@ -303,6 +303,7 @@ export const EVENT_CODES = [
   "channel_events.stream.online",
   "raid.outgoing",
   "raid.shoutout",
+  "raid.delayed_skipped",
   "raid.invalid",
   "shoutout.suppressed",
   "ads.announcement",
@@ -348,6 +349,7 @@ export const EVENT_CODES = [
   "text_commands.variable_update_failed",
   "temp_vips.granted",
   "temp_vips.extended",
+  "temp_vips.replaced",
   "temp_vips.imported",
   "temp_vips.ended",
   "temp_vips.released",
@@ -366,6 +368,7 @@ export const EVENT_CODES = [
   "discord.teardown_finished",
   "discord.token_lock_cleared",
   "discord.token_lock_set",
+  "emote_slots.payout_rate_locked",
   "votekick.rejected",
   "template_parameters_invalid",
 ] as const;

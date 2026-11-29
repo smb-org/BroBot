@@ -3643,6 +3643,7 @@ export const eventCauseText = (
 const CODES_ALWAYS_FOLDING_CAUSE = new Set<EventCode>([
   "host.announcement.failed",
   "ads.commercial.failed",
+  "raid.delayed_skipped",
   "raid.invalid",
   "ads.prewarning.schedule_error",
   "shoutout.suppressed",
@@ -3689,9 +3690,10 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "host.module.unknown": "Unbekanntes Modul",
     "host.overlay.not_executed": "Overlay nicht ausgeführt",
     "host.shoutout.failed": (detail) => {
-      if (detail.cause === "twitch_user_not_found") return `Shoutout-Ziel ${detailText(detail, "target", "unbekannt")} wurde nicht gefunden`;
       const reason = shoutoutFailureReasonText(detail.cause, "de");
-      return reason === null ? "Shoutout fehlgeschlagen" : `Shoutout fehlgeschlagen: ${reason}`;
+      const prefix = detail.retried === true ? "Shoutout nach erneutem Versuch fehlgeschlagen" : "Shoutout fehlgeschlagen";
+      if (detail.cause === "twitch_user_not_found" && detail.retried !== true) return `Shoutout-Ziel ${detailText(detail, "target", "unbekannt")} wurde nicht gefunden`;
+      return reason === null ? prefix : `${prefix}: ${reason}`;
     },
     "host.shoutout.sent": "Shoutout gesendet",
     "host.timeout.applied": (detail) => `Timeout für ${detailText(detail, "target", "unbekannte ID")} angewendet (${detailNumber(detail, "seconds", "unbekannte Dauer")} s)`,
@@ -3731,6 +3733,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "channel_events.stream.offline": "Stream beendet",
     "raid.outgoing": (detail) => `Ausgehender Raid zu ${detailText(detail, "targetChannelId", "unbekannt")}`,
     "raid.shoutout": (detail) => `Raid über der Schwelle (${detailNumber(detail, "viewers", "unbekannt")} von ${detailNumber(detail, "threshold", "unbekannt")}): Shoutout und Chatzeile`,
+    "raid.delayed_skipped": (detail) => `Raid-${detail.action === "welcome" ? "Willkommensgruß" : "Shoutout"} übersprungen: ${detail.reason === "module_disabled" ? "Modul deaktiviert" : "Stream offline"}`,
     "raid.invalid": (detail) => `Raid verworfen: ${raidInvalidReasonText(detail.reason, "de")}`,
     "votekick.rejected": (detail) => `Votekick abgelehnt: ${votekickRejectionReasonText(detail.reason, "de", detail.minimumRole)}`,
     "shoutout.suppressed": (detail) => detail.reason === ("disabled" satisfies ShoutoutSuppressedReason)
@@ -3782,6 +3785,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "text_commands.variable_update_failed": (detail) => eventTextWithName(detail, "Kanalvariable nicht geändert", (name) => `Befehl !${name} konnte die Kanalvariable nicht ändern`),
     "temp_vips.granted": (detail) => `Zeit-VIP für ${detailText(detail, "login", "Nutzer")} vergeben`,
     "temp_vips.extended": (detail) => `Zeit-VIP für ${detailText(detail, "login", "Nutzer")} verlängert`,
+    "temp_vips.replaced": (detail) => `VIP-Zeit für ${detailText(detail, "login", "Nutzer")} ersetzt`,
     "temp_vips.imported": (detail) => `Vorhandenes VIP für ${detailText(detail, "login", "Nutzer")} übernommen`,
     "temp_vips.ended": (detail) => {
       const reason = detail.reason === "ended_early" ? "vorzeitig beendet"
@@ -3804,6 +3808,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "discord.teardown_finished": "Discord-Modul deaktiviert, verwaltete Rollen entfernt",
     "discord.token_lock_cleared": "Discord-Bot-Token-Sperre aufgehoben",
     "discord.token_lock_set": "Discord-Bot-Token gesperrt",
+    "emote_slots.payout_rate_locked": (detail) => `Slot gesperrt: Die Auszahlungsquote liegt über 100 %${typeof detail.current === "number" && Number.isFinite(detail.current) ? ` (aktuell ${detailNumber(detail, "current", "")} %)` : ""}. Einstellungen anpassen.`,
   },
   en: {
     "host.action.failed": "Action failed",
@@ -3833,9 +3838,10 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "host.module.unknown": "Unknown module",
     "host.overlay.not_executed": "Overlay not executed",
     "host.shoutout.failed": (detail) => {
-      if (detail.cause === "twitch_user_not_found") return `Shoutout target ${detailText(detail, "target", "unknown")} was not found`;
       const reason = shoutoutFailureReasonText(detail.cause, "en");
-      return reason === null ? "Shoutout failed" : `Shoutout failed: ${reason}`;
+      const prefix = detail.retried === true ? "Shoutout retry failed" : "Shoutout failed";
+      if (detail.cause === "twitch_user_not_found" && detail.retried !== true) return `Shoutout target ${detailText(detail, "target", "unknown")} was not found`;
+      return reason === null ? prefix : `${prefix}: ${reason}`;
     },
     "host.shoutout.sent": "Shoutout sent",
     "host.timeout.applied": (detail) => `Timeout applied to ${detailText(detail, "target", "unknown ID")} (${detailNumber(detail, "seconds", "unknown duration")} s)`,
@@ -3875,6 +3881,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "channel_events.stream.offline": "Stream ended",
     "raid.outgoing": (detail) => `Outgoing raid to ${detailText(detail, "targetChannelId", "unknown")}`,
     "raid.shoutout": (detail) => `Raid above threshold (${detailNumber(detail, "viewers", "unknown")} of ${detailNumber(detail, "threshold", "unknown")}): shoutout and chat line`,
+    "raid.delayed_skipped": (detail) => `${detail.action === "welcome" ? "Raid welcome" : "Raid shoutout"} skipped: ${detail.reason === "module_disabled" ? "module disabled" : "stream offline"}`,
     "raid.invalid": (detail) => `Raid discarded: ${raidInvalidReasonText(detail.reason, "en")}`,
     "votekick.rejected": (detail) => `Votekick rejected: ${votekickRejectionReasonText(detail.reason, "en", detail.minimumRole)}`,
     "shoutout.suppressed": (detail) => detail.reason === ("disabled" satisfies ShoutoutSuppressedReason)
@@ -3926,6 +3933,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "text_commands.variable_update_failed": (detail) => eventTextWithName(detail, "Channel variable not changed", (name) => `Command !${name} could not change the channel variable`),
     "temp_vips.granted": (detail) => `Temporary VIP granted to ${detailText(detail, "login", "user")}`,
     "temp_vips.extended": (detail) => `Temporary VIP extended for ${detailText(detail, "login", "user")}`,
+    "temp_vips.replaced": (detail) => `Temporary VIP time replaced for ${detailText(detail, "login", "user")}`,
     "temp_vips.imported": (detail) => `Existing VIP adopted for ${detailText(detail, "login", "user")}`,
     "temp_vips.ended": (detail) => {
       const reason = detail.reason === "ended_early" ? "ended early"
@@ -3948,6 +3956,7 @@ export const eventTexts: LocaleCatalog<Record<EventCode, EventText>> = {
     "discord.teardown_finished": "Discord module disabled and managed roles removed",
     "discord.token_lock_cleared": "Discord bot token lock cleared",
     "discord.token_lock_set": "Discord bot token locked",
+    "emote_slots.payout_rate_locked": (detail) => `Slot locked: the payout rate is above 100 %${typeof detail.current === "number" && Number.isFinite(detail.current) ? ` (currently ${detailNumber(detail, "current", "")} %)` : ""}. Adjust the settings.`,
   },
 };
 
@@ -4011,6 +4020,7 @@ export const eventToneEntries: Record<EventCode, EventToneEntry> = {
   "channel_events.stream.online": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "raid.outgoing": { family: "raid", tier: "outlined", word: { de: "Raid", en: "Raid" }, numberKey: "viewers", tone: "warning" },
   "raid.shoutout": { family: "raid", tier: "full", word: { de: "Raid", en: "Raid" }, numberKey: "viewers" },
+  "raid.delayed_skipped": { family: "raid", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "raid.invalid": { family: "raid", tier: "outlined", word: { de: "Raid", en: "Raid" }, numberKey: null, tone: "warning" },
   "shoutout.suppressed": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "votekick.rejected": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
@@ -4060,8 +4070,10 @@ export const eventToneEntries: Record<EventCode, EventToneEntry> = {
   "discord.teardown_finished": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "discord.token_lock_cleared": { family: "operations", tier: "outlined", word: { de: "Info", en: "Info" }, numberKey: null, tone: "info" },
   "discord.token_lock_set": { family: "operations", tier: "outlined", word: { de: "Fehler", en: "Error" }, numberKey: null, tone: "error" },
+  "emote_slots.payout_rate_locked": { family: "operations", tier: "outlined", word: { de: "Hinweis", en: "Notice" }, numberKey: null, tone: "warning" },
   "temp_vips.granted": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.extended": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
+  "temp_vips.replaced": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.imported": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.ended": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "info" },
   "temp_vips.released": { family: "moderation", tier: "outlined", word: { de: "VIP", en: "VIP" }, numberKey: null, tone: "warning" },

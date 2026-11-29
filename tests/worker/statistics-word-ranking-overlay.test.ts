@@ -182,6 +182,56 @@ describe("statistics word ranking worker state", () => {
     });
   });
 
+  it("refreshes ingestion filters after a settings save without restarting the ChannelObject", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(TEST_NOW);
+    const channelId = `statistics-ingest-settings-${crypto.randomUUID()}`;
+    await insertPointChannel(channelId);
+    const streamId = `ingest-settings-stream-${crypto.randomUUID()}`;
+    const settings = (excludedLogins: string[], countWordsOncePerPerson: boolean) => JSON.stringify({
+      excludedLogins,
+      countWordsOncePerPerson,
+    });
+    await worker.DB.prepare(
+      `INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision)
+       VALUES (?, 'statistics', 1, ?, 1)
+       ON CONFLICT(channel_id, module_id) DO UPDATE SET settings = excluded.settings`,
+    ).bind(channelId, settings([], false)).run();
+    const object = channelObject(channelId) as unknown as {
+      recordChatActivity: (userId: string, active: false, value: {
+        windowStart: string; receivedAt: string; emotes: number; streamId: string; textFragments: readonly string[];
+        chatterUserId: string; chatterUserLogin: string; messageText: string;
+      }) => Promise<number>;
+      refreshStatisticsWordRankingAfterSettingsChange(): Promise<void>;
+      readStatisticsWordStreamCounts(streamId: string): Promise<{ words: readonly { word: string; count: number }[] } | null>;
+    };
+    const receivedAt = new Date(TEST_NOW).toISOString();
+    const windowStart = new Date(Math.floor(TEST_NOW / 300_000) * 300_000).toISOString();
+    const record = (userId: string, login: string, text: string) => object.recordChatActivity(userId, false, {
+      windowStart,
+      receivedAt,
+      emotes: 0,
+      streamId,
+      textFragments: [text],
+      chatterUserId: userId,
+      chatterUserLogin: login,
+      messageText: text,
+    });
+
+    await record("fictional-viewer-anna", "viewer_anna", "repeatword");
+    await record("fictional-viewer-anna", "viewer_anna", "repeatword");
+    await worker.DB.prepare("UPDATE channel_modules SET settings = ?, revision = revision + 1 WHERE channel_id = ? AND module_id = 'statistics'")
+      .bind(settings(["chat_bot_one"], true), channelId).run();
+    await object.refreshStatisticsWordRankingAfterSettingsChange();
+    await record("fictional-viewer-anna", "viewer_anna", "repeatword");
+    await record("fictional-viewer-anna", "viewer_anna", "repeatword");
+    await record("fictional-viewer-bot", "chat_bot_one", "ignoredword");
+
+    await expect(object.readStatisticsWordStreamCounts(streamId)).resolves.toMatchObject({
+      words: [{ word: "repeatword", count: 3 }],
+    });
+  });
+
   it("uses the last retained stream while offline and marks the snapshot offline", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(TEST_NOW);

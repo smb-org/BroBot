@@ -133,6 +133,10 @@ describe("dashboard locale", () => {
   it("renders failure reasons and unknown notification types in both languages", () => {
     setBrowserLanguage("de-DE");
     expect(eventText("host.shoutout.failed", { cause: "rate_limited" })).toBe("Shoutout fehlgeschlagen: Twitch-Abklingzeit aktiv");
+    expect(eventText("host.shoutout.failed", { cause: "rate_limited", retried: true }))
+      .toBe("Shoutout nach erneutem Versuch fehlgeschlagen: Twitch-Abklingzeit aktiv");
+    expect(eventText("raid.delayed_skipped", { action: "welcome", reason: "stream_offline" }))
+      .toBe("Raid-Willkommensgruß übersprungen: Stream offline");
     expect(eventText("channel_events.chat.unknown", { art: "channel.chat.bits" })).toBe("Unbekannte Chat-Benachrichtigung: channel.chat.bits");
     expect(eventText("ads.commercial.failed", { reason: "stream_offline" })).toBe("Werbeeinblendung nicht gestartet: Stream ist offline");
     expect(apiErrorText("commercial_stream_offline", "Fallback")).toBe("Die Werbeeinblendung ist offline nicht verfügbar.");
@@ -142,6 +146,10 @@ describe("dashboard locale", () => {
 
     setBrowserLanguage("en-US");
     expect(eventText("host.shoutout.failed", { cause: "not_moderator" })).toBe("Shoutout failed: The bot is not a moderator in this channel");
+    expect(eventText("host.shoutout.failed", { cause: "rate_limited", retried: true }))
+      .toBe("Shoutout retry failed: Twitch cooldown is active");
+    expect(eventText("raid.delayed_skipped", { action: "welcome", reason: "module_disabled" }))
+      .toBe("Raid welcome skipped: module disabled");
     expect(eventText("channel_events.chat.unknown", { art: "channel.chat.bits" })).toBe("Unknown chat notification: channel.chat.bits");
     expect(eventText("ads.commercial.failed", { reason: "stream_offline" })).toBe("Commercial not started: The stream is offline");
     expect(apiErrorText("commercial_stream_offline", "Fallback")).toBe("A commercial cannot run while the stream is offline.");
@@ -229,7 +237,7 @@ describe("dashboard locale", () => {
       "channel_events.moderation.ban", "channel_events.moderation.timeout", "channel_events.moderation.untimeout",
       "channel_events.moderation.unban", "channel_events.moderation.delete", "channel_events.moderation.warn",
       "channel_events.moderation.unknown", "channel_events.automod.held", "channel_events.suspicious.message",
-      "channel_events.suspicious.classified", "channel_events.suspicious.cleared", "raid.outgoing", "raid.shoutout", "raid.invalid", "shoutout.suppressed",
+      "channel_events.suspicious.classified", "channel_events.suspicious.cleared", "raid.outgoing", "raid.shoutout", "raid.delayed_skipped", "raid.invalid", "shoutout.suppressed",
       "channel_events.stream.offline", "channel_events.stream.online",
       "ads.announcement", "ads.skipped", "ads.prewarning.announced", "ads.prewarning.no_schedule",
       "ads.prewarning.too_late", "ads.prewarning.break_started", "ads.prewarning.rescheduled",
@@ -239,11 +247,12 @@ describe("dashboard locale", () => {
       "text_commands.not_authorized", "text_commands.unknown", "text_commands.invalid",
       "text_commands.lookup_unavailable", "text_commands.argument_missing",
       "text_commands.argument_invalid", "text_commands.changed_concurrently", "text_commands.variable_update_failed", "template.lookup_unavailable", "template.chat_reference_dropped", "template.deferred_live", "template_parameters_invalid", "votekick.rejected",
-      "temp_vips.granted", "temp_vips.extended", "temp_vips.imported", "temp_vips.ended", "temp_vips.released", "temp_vips.removal_failed",
+      "temp_vips.granted", "temp_vips.extended", "temp_vips.replaced", "temp_vips.imported", "temp_vips.ended", "temp_vips.released", "temp_vips.removal_failed",
       "temp_vips.classified", "temp_vips.expire_reminder",
       "discord.chat_hint_sent", "discord.disconnect_finished", "discord.disconnect_given_up", "discord.mapping_changed",
       "discord.mapping_lock_cleared", "discord.mapping_lock_set", "discord.reconcile.summary", "discord.server_lock_cleared",
       "discord.server_lock_set", "discord.teardown_finished", "discord.token_lock_cleared", "discord.token_lock_set",
+      "emote_slots.payout_rate_locked",
     ];
 
     expect(Object.keys(eventToneEntries).sort((a, b) => a.localeCompare(b))).toEqual([...codes].sort((a, b) => a.localeCompare(b)));

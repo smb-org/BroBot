@@ -5,9 +5,9 @@ export const STATISTICS_WINDOW_MILLISECONDS = STATISTICS_WINDOW_SECONDS * 1_000;
 const STATISTICS_WORD_STREAM_DISTINCT_LIMIT = 20_000;
 const STATISTICS_WORD_MESSAGE_DISTINCT_LIMIT = 20;
 const STATISTICS_WORD_TOKEN_LENGTH_LIMIT = 40;
-const STATISTICS_CHAT_BOT_LOGINS = new Set([
+export const DEFAULT_STATISTICS_EXCLUDED_LOGINS = [
   "nightbot", "streamelements", "streamlabs", "moobot", "fossabot", "wizebot", "sery_bot",
-]);
+] as const;
 const STATISTICS_FOLDED_STOP_WORDS = new Set([...STATISTICS_STOP_WORDS].map((word) =>
   word.normalize("NFKC").toLowerCase().replace(/(\p{L})\1+/gu, "$1"),
 ));
@@ -145,6 +145,9 @@ export interface StatisticsChatActivity {
   emotes: number;
   streamId: string | null;
   textFragments?: readonly string[];
+  chatterUserId?: string | null;
+  chatterUserLogin?: string | null;
+  messageText?: string | null;
 }
 
 /** Start of the UTC-epoch-aligned five-minute window containing `timeMs` (shared with other window series). */
@@ -176,6 +179,10 @@ export const foldStatisticsWord = (word: string): string =>
 
 /** Removes leading whitespace before both command parsing and command-word exclusion. */
 export const normalizeStatisticsCommandPrefix = (text: string): string => text.trimStart();
+
+/** Normalizes one Twitch login before schema validation or exclusion matching. */
+export const normalizeStatisticsLogin = (login: string): string =>
+  login.trim().toLowerCase().replace(/^@/u, "");
 
 export interface StatisticsWordToken {
   count: number;
@@ -210,12 +217,16 @@ export const tokenizeStatisticsWordDetails = (textFragments: readonly string[]):
 export const tokenizeStatisticsWords = (textFragments: readonly string[]): Map<string, number> =>
   new Map([...tokenizeStatisticsWordDetails(textFragments)].map(([word, token]) => [word, token.count]));
 
-/** Commands and known chat bots stay in activity totals but do not contribute word counts. */
-export const statisticsWordsExcluded = (payload: Readonly<Record<string, unknown>>): boolean => {
+/** Commands and channel-configured logins stay in activity totals but do not contribute word counts. */
+export const statisticsWordsExcluded = (
+  payload: Readonly<Record<string, unknown>>,
+  excludedLogins: readonly string[],
+): boolean => {
   const message = recordValue(payload.message);
   if (typeof message?.text === "string" && normalizeStatisticsCommandPrefix(message.text).startsWith("!")) return true;
-  return typeof payload.chatter_user_login === "string" &&
-    STATISTICS_CHAT_BOT_LOGINS.has(payload.chatter_user_login.toLowerCase());
+  if (typeof payload.chatter_user_login !== "string") return false;
+  const chatterLogin = normalizeStatisticsLogin(payload.chatter_user_login);
+  return excludedLogins.some((login) => normalizeStatisticsLogin(login) === chatterLogin);
 };
 
 export const countStatisticsEmotes = (payload: Readonly<Record<string, unknown>>): number => {

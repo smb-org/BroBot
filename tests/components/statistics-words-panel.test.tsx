@@ -3,8 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StatisticsWordsPanel } from "../../src/modules/statistics/panel/words-panel";
-import type { StatisticsSettings } from "../../src/modules/statistics/contracts";
-import { foldStatisticsWord } from "../../src/modules/statistics/domain";
+import { statisticsSettingsSchema, type StatisticsSettings } from "../../src/modules/statistics/contracts";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS, foldStatisticsWord } from "../../src/modules/statistics/domain";
 
 const words = [
   { word: "hello", count: 10, lastSeenAt: "2026-10-25T12:00:00.000Z" },
@@ -13,16 +13,9 @@ const words = [
   { word: "lol", count: 5, lastSeenAt: "2026-10-25T09:00:00.000Z" },
 ];
 
-const renderPanel = (sourceWords = words, initialIgnoredWords: string[] = []) => {
+const renderPanel = (sourceWords = words, initialIgnoredWords: string[] = [], initialExcludedLogins: string[] = []) => {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  let ignoredWords = [...initialIgnoredWords];
-  let wordCommand: StatisticsSettings["wordCommand"] = {
-    enabled: false,
-    command: "!wort",
-    cooldownSeconds: 10,
-    userCooldownSeconds: 30,
-    minimumChatStatus: "everyone" as const,
-  };
+  let settings = statisticsSettingsSchema.parse({ ignoredWords: initialIgnoredWords, excludedLogins: initialExcludedLogins });
   let revision = 1;
   const fetchMock = vi.fn<typeof fetch>().mockImplementation((input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -30,13 +23,12 @@ const renderPanel = (sourceWords = words, initialIgnoredWords: string[] = []) =>
     if (parsedUrl.pathname.endsWith("/settings")) {
       if (init?.method === "PATCH") {
         const body = typeof init.body === "string"
-          ? JSON.parse(init.body) as { settings: { ignoredWords: string[]; wordCommand: StatisticsSettings["wordCommand"] } }
-          : { settings: { ignoredWords: [], wordCommand } };
-        ignoredWords = body.settings.ignoredWords;
-        wordCommand = body.settings.wordCommand;
+          ? JSON.parse(init.body) as { settings: StatisticsSettings; revision: number }
+          : { settings, revision };
+        settings = body.settings;
         revision += 1;
       }
-      return Promise.resolve(new Response(JSON.stringify({ settings: { ignoredWords, wordCommand }, revision }), {
+      return Promise.resolve(new Response(JSON.stringify({ settings, revision }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       }));
@@ -53,7 +45,7 @@ const renderPanel = (sourceWords = words, initialIgnoredWords: string[] = []) =>
     const page = Number(parameters.get("page") ?? "1");
     const filtered = sourceWords
       .filter(({ word }) => !hideFillers || word !== "lol")
-      .filter(({ word }) => !ignoredWords.map(foldStatisticsWord).includes(foldStatisticsWord(word)))
+      .filter(({ word }) => !settings.ignoredWords.map(foldStatisticsWord).includes(foldStatisticsWord(word)))
       .filter(({ word }) => foldStatisticsWord(word).includes(search))
       .sort((left, right) => right.count - left.count || left.word.localeCompare(right.word));
     const totalCount = sourceWords.reduce((sum, word) => sum + word.count, 0);
@@ -197,6 +189,30 @@ describe("statistics words page", () => {
       userCooldownSeconds: 30,
       minimumChatStatus: "subscriber",
     });
+  });
+
+  it("restores excluded login suggestions and saves exclusions and once-per-person with the revision", async () => {
+    const { fetchMock } = renderPanel(words, [], ["viewer_anna"]);
+    await screen.findByText("hello");
+    fireEvent.click(await screen.findByRole("button", { name: "Excluded users · 1" }));
+
+    const excludedLogins = await screen.findByRole("textbox", { name: "Add or remove logins" });
+    fireEvent.click(screen.getByRole("button", { name: "Restore suggestions" }));
+    fireEvent.change(excludedLogins, { target: { value: "@Viewer_Ben" } });
+    fireEvent.keyDown(excludedLogins, { key: "Enter" });
+    fireEvent.click(screen.getByRole("switch", { name: "Count each word once per person" }));
+
+    expect(screen.getByRole("button", { name: "Remove viewer_anna" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove viewer_ben" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(true));
+    const saved = fetchMock.mock.calls.flatMap(([, init]) => init?.method === "PATCH" && typeof init.body === "string"
+      ? [JSON.parse(init.body) as { revision: number; settings: StatisticsSettings }]
+      : []).at(-1);
+    expect(saved?.revision).toBe(1);
+    expect(saved?.settings.excludedLogins).toEqual(["viewer_anna", ...DEFAULT_STATISTICS_EXCLUDED_LOGINS, "viewer_ben"]);
+    expect(saved?.settings.countWordsOncePerPerson).toBe(true);
   });
 
   it("asks before closing the ignore dialog with unsaved changes", async () => {

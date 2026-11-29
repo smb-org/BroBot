@@ -69,6 +69,25 @@ export const tempVipsSettingsEditorCatalog = (language: DashboardLanguage): Sett
         hint: de ? "Begrenzt die gesamte verbleibende VIP-Zeit." : "Limits the total remaining VIP time.",
         unit: de ? "Tage" : "days",
       },
+      regrantMode: {
+        label: de ? "Bei erneuter Vergabe" : "When granted again",
+        hint: de ? "Legt fest, was passiert, wenn ein temporärer VIP erneut vergeben wird." : "Choose what happens when a temporary VIP is granted again.",
+        options: {
+          add: {
+            label: de ? "Zeit addieren" : "Add time",
+            description: de ? "Die neue Dauer wird an die verbleibende Zeit angehängt." : "Add the new duration to the remaining time.",
+          },
+          replace: {
+            label: de ? "Zeit ersetzen" : "Replace time",
+            description: de ? "Die neue Dauer beginnt ab jetzt und ersetzt die bisherige Restzeit." : "Start the new duration now and replace the remaining time.",
+          },
+        },
+      },
+      maximumConcurrent: {
+        label: de ? "Gleichzeitige temporäre VIPs" : "Concurrent temporary VIPs",
+        hint: de ? "Begrenzt neue Vergaben. Ausschalten, um kein Limit festzulegen." : "Limits new grants. Turn off to leave the limit unset.",
+        unit: "VIPs",
+      },
       announceExpiry: {
         label: de ? "Ablauf im Chat melden" : "Announce expiry in chat",
         hint: de ? "Meldet im Chat, wenn ein temporäres VIP abläuft." : "Post a chat message when a temporary VIP expires.",

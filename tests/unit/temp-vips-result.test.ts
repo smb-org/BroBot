@@ -9,6 +9,8 @@ const cases: Array<{ result: ModuleTempVipResult; de: string; en: string }> = [
   { result: { status: "rejected", reason: "community_gate" }, de: "später erneut", en: "try again later" },
   { result: { status: "already_vip" }, de: "Übernimm", en: "Take it over" },
   { result: { status: "maximum_exceeded", allowedDurationMs: 3 * 86_400_000 }, de: "3 Tage", en: "3 days" },
+  { result: { status: "limit_reached", limit: 4 }, de: "4 temporäre VIPs", en: "already 4 temporary VIPs" },
+  { result: { status: "replaced", expiresAt: "2026-11-02T12:00:00.000Z" }, de: "VIP-Zeit wurde ersetzt", en: "VIP time replaced" },
   { result: { status: "rejected", reason: "unknown_status" }, de: "Twitch", en: "Twitch" },
   { result: { status: "not_managed" }, de: "VIP-Liste", en: "VIP list" },
   { result: { status: "permanent_vip" }, de: "dauerhaft eingestuft", en: "classified as permanent" },

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { ChannelPointsActionDefinition, ModuleTempVipResult } from "../../contract";
 import { DEFAULT_TEMP_VIPS_SETTINGS, TEMP_VIPS_MODULE_ID, tempVipsSettingsSchema } from "../contracts";
-import { tempVipsChannelPointsActionTexts } from "../locale";
+import { tempVipLimitReachedText, tempVipsChannelPointsActionTexts } from "../locale";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -22,10 +22,19 @@ const refund = (reason: RefundReason) => ({
 const retryableReasons = new Set(["network", "rate_limited", "not_connected", "token_unavailable", "revoked", "refresh_failed"]);
 
 const mapResult = (result: ModuleTempVipResult) => {
-  if (result.status === "granted" || result.status === "extended") return "fulfilled" as const;
+  if (result.status === "granted" || result.status === "extended" || result.status === "replaced") return "fulfilled" as const;
   if (result.status === "queued" || result.status === "busy" || result.status === "superseded") return "pending" as const;
   if (result.status === "module_disabled") return refund("moduleDisabled");
   if (result.status === "maximum_exceeded") return refund("maximumExceeded");
+  if (result.status === "limit_reached") {
+    const maximum = result.limit ?? 1;
+    return {
+      refund: {
+        de: tempVipLimitReachedText("de", maximum),
+        en: tempVipLimitReachedText("en", maximum),
+      },
+    };
+  }
   if (result.status === "permanent_vip" || result.status === "unclassified_vip" ||
       result.status === "already_vip" || result.status === "already_managed") return refund("alreadyVip");
 
@@ -99,6 +108,8 @@ export const grantVipAction: ChannelPointsActionDefinition<typeof grantVipConfig
         durationMs: durationDays * DAY_MS,
         maximumRemainingMs: settings.maximumDurationDays * DAY_MS,
         source: "channel_points",
+        regrantMode: settings.regrantMode,
+        maximumConcurrent: settings.maximumConcurrent,
       });
       return mapResult(result);
     } catch {

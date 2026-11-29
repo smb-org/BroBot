@@ -2,6 +2,8 @@ import type { BotModule, ModuleTemplateUsageSource } from "../contract";
 import { RAID_TEMPLATE_FIELDS, raidSettingsReadSchema, raidSettingsSchema } from "./contracts";
 import { DEFAULT_TEXT_LONG, DEFAULT_TEXT_SHORT } from "./contracts/chat-defaults";
 import { processRaid } from "./service";
+import { handleRaidAlarm } from "./alarm";
+import { RAID_ACTION_ALARM_HANDLER } from "./alarm-contract";
 import { settingsVariableReferences } from "../contract";
 import { raidTemplateVariableGroupLabels } from "./contracts/template-variable-catalog";
 import { raidImmediateActionTexts } from "./action-locale";
@@ -38,6 +40,9 @@ export const raidModule: BotModule<typeof raidSettingsSchema> = {
   defaultSettings: {
     shoutoutEnabled: true,
     shoutoutThreshold: 3,
+    actionOrder: "shoutout_first",
+    firstActionDelaySeconds: 0,
+    secondActionDelaySeconds: 0,
     textThreshold: 3,
     textLong: DEFAULT_TEXT_LONG,
     textShort: DEFAULT_TEXT_SHORT,
@@ -69,5 +74,9 @@ export const raidModule: BotModule<typeof raidSettingsSchema> = {
       await (await import("./panel/immediate-action-service")).sendManualShoutout(channelId, { userId, login, displayName });
     },
   }],
-  handleEvent: (event, context) => processRaid(event, context.renderTemplate),
+  handleEvent: (event, context) => processRaid(event, context.renderTemplate, context),
+  alarms: [{
+    key: RAID_ACTION_ALARM_HANDLER,
+    handle: handleRaidAlarm,
+  }],
 };

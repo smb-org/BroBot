@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_EMOTE_SLOT_SETTINGS, emoteSlotSettingsReadSchema, emoteSlotSettingsSchema } from "../../src/modules/emote_slots/contracts";
+import { DEFAULT_EMOTE_SLOT_SETTINGS, EMOTE_SLOT_RARITY_WEIGHTS, emoteSlotSettingsReadSchema, emoteSlotSettingsSchema } from "../../src/modules/emote_slots/contracts";
 import { calculateSlotPayoutRate } from "../../src/modules/emote_slots/domain/payout-rate";
 import { formatSlotReply, parseSlotStake } from "../../src/modules/emote_slots/domain/chat";
-import { settleSlot } from "../../src/modules/emote_slots/domain/settlement";
+import { drawSlotSymbols } from "../../src/modules/emote_slots/domain/random";
+import { settleSlot, slotSettlementTable } from "../../src/modules/emote_slots/domain/settlement";
 import { emoteSlotsCatalog } from "../../src/modules/emote_slots/locale";
 import { emoteSlotsModule } from "../../src/modules/emote_slots";
+import type { EmoteSlotSymbol } from "../../src/modules/emote_slots/contracts";
+
+const tableFor = (count: number): EmoteSlotSymbol[] => {
+  const tiers = ["normal", "rare", "epic"] as const;
+  return Array.from({ length: count }, (_, index) => ({
+    id: `slot-symbol-${String(index + 1)}`,
+    source: "emoji" as const,
+    code: `🔹${String(index + 1)}`,
+    name: `Symbol ${String(index + 1)}`,
+    rarity: index === count - 1 ? "legendary" as const : tiers[index % tiers.length] ?? "normal",
+    triple: 2 + index,
+  }));
+};
+
+const legacySymbols = (symbols: readonly EmoteSlotSymbol[]) => symbols.map(({ rarity, ...symbol }) => ({
+  ...symbol,
+  weight: EMOTE_SLOT_RARITY_WEIGHTS[rarity],
+  isJackpot: rarity === "legendary",
+}));
 
 const settlementInput = (overrides: Partial<{
   balance: number;
@@ -14,6 +34,7 @@ const settlementInput = (overrides: Partial<{
   pairPayoutBp: number;
   symbols: [number, number, number];
   seed: number;
+  table: EmoteSlotSymbol[];
 }> = {}) => {
   const stake = overrides.stake ?? 50;
   return {
@@ -24,7 +45,7 @@ const settlementInput = (overrides: Partial<{
     params: {
       stake,
       symbols: overrides.symbols ?? [0, 0, 4],
-      table: { symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols },
+      table: { symbols: overrides.table ?? DEFAULT_EMOTE_SLOT_SETTINGS.symbols },
       pairPayoutBp: overrides.pairPayoutBp ?? DEFAULT_EMOTE_SLOT_SETTINGS.pairPayoutBp,
       jackpotShareBp: 700,
       maxStake: 500,
@@ -96,6 +117,52 @@ describe("emote slot settlement", () => {
   it("rejects unsafe jackpot intermediates before booking (protects=safe integer ledger movements; fails_when=jackpot share overflow is rounded, wrapped, or booked; no_claim=database balance limits)", () => {
     expect(() => settleSlot(settlementInput({ jackpot: Number.MAX_SAFE_INTEGER }))).toThrow("balance_overflow");
   });
+
+  it.each([3, 6, 12])("settles a custom %i-symbol table using its configured triple payout", (count) => {
+    const table = tableFor(count);
+    const symbolIndex = count - 2;
+    const symbol = table[symbolIndex];
+    if (symbol !== undefined) symbol.triple = 7;
+
+    const result = settleSlot(settlementInput({ table, symbols: [symbolIndex, symbolIndex, symbolIndex] }));
+
+    expect(result.result).toMatchObject({ triple: true, payout: 350, net: 300 });
+    expect(slotSettlementTable({ symbols: table }).symbols[symbolIndex]).toMatchObject({
+      id: `slot-symbol-${String(count - 1)}`,
+      rarity: symbol?.rarity,
+      triple: 7,
+    });
+  });
+
+  it("rejects a reel index outside the selected table size", () => {
+    expect(() => settleSlot(settlementInput({ table: tableFor(3), symbols: [3, 3, 3] }))).toThrow("invalid_settlement_params");
+  });
+
+  it("settles the legendary symbol at any valid table index", () => {
+    const table = tableFor(12);
+
+    const result = settleSlot(settlementInput({ table, symbols: [11, 11, 11] }));
+
+    expect(result.result.jackpotWin).toBeGreaterThan(0);
+    expect(result.result.triple).toBe(false);
+  });
+});
+
+describe("emote slot draw", () => {
+  it("draws each tier in proportion to its fixed rarity weight", () => {
+    const settings = { symbols: tableFor(4) };
+    const firstReel: number[] = [];
+    for (let value = 0; value < 10; value += 1) {
+      let call = 0;
+      const drawn = drawSlotSymbols(settings, () => {
+        call += 1;
+        return call === 1 ? value : 0;
+      });
+      firstReel.push(drawn[0]);
+    }
+
+    expect([0, 1, 2, 3].map((index) => firstReel.filter((drawn) => drawn === index).length)).toEqual([4, 3, 2, 1]);
+  });
 });
 
 describe("emote slot payout rate", () => {
@@ -120,11 +187,11 @@ describe("emote slot payout rate", () => {
   it("never pays more than the computed rate at any enumerated stake (protects=the rate is an upper bound across stakes; fails_when=settlement rounding or the seed term exceeds the bound at stakes 15, 50, or 1000; no_claim=stakes outside the list)", () => {
     const settings = DEFAULT_EMOTE_SLOT_SETTINGS;
     const { total } = calculateSlotPayoutRate(settings);
-    const weights = settings.symbols.map(({ weight }) => BigInt(weight));
+    const weights = settings.symbols.map(({ rarity }) => BigInt(EMOTE_SLOT_RARITY_WEIGHTS[rarity]));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0n);
     const weightCubed = totalWeight ** 3n;
-    const jackpotWeight = weights[settings.symbols.findIndex(({ isJackpot }) => isJackpot)] ?? 0n;
-    const tripleOutcomes = settings.symbols.reduce((sum, symbol, index) => sum + (symbol.isJackpot ? 0n : (weights[index] ?? 0n) ** 3n * BigInt(symbol.triple)), 0n);
+    const jackpotWeight = weights[settings.symbols.findIndex(({ rarity }) => rarity === "legendary")] ?? 0n;
+    const tripleOutcomes = settings.symbols.reduce((sum, symbol, index) => sum + (symbol.rarity === "legendary" ? 0n : (weights[index] ?? 0n) ** 3n * BigInt(symbol.triple)), 0n);
     const pairOutcomes = weights.reduce((sum, weight) => sum + 3n * weight ** 2n * (totalWeight - weight), 0n);
 
     for (const stakeNumber of [15, 50, 1_000]) {
@@ -137,18 +204,34 @@ describe("emote slot payout rate", () => {
     }
   });
 
-  it("calculates pair payouts with integer fractions for a small table (protects=pair payout uses unrounded basis points in the rate; fails_when=the rate floors fractional points at minStake; no_claim=other stake sizes)", () => {
-    const table = {
+  it.each([3, 6, 12])("calculates exact payouts on a mixed-tier %i-symbol table", (count) => {
+    const settings = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
-      minStake: 3,
+      minStake: 7,
       jackpotSeed: 0,
       jackpotShareBp: 0,
-      pairPayoutBp: 15_000,
-      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol) => ({ ...symbol, weight: 1, triple: 2 })),
+      pairPayoutBp: 12_500,
+      symbols: tableFor(count),
     };
+    const weights = settings.symbols.map(({ rarity }) => BigInt(EMOTE_SLOT_RARITY_WEIGHTS[rarity]));
+    const totalWeight = weights.reduce((sum, weight) => sum + weight, 0n);
+    let enumeratedNumerator = 0n;
+    for (let first = 0; first < count; first += 1) {
+      for (let second = 0; second < count; second += 1) {
+        for (let third = 0; third < count; third += 1) {
+          const allEqual = first === second && second === third;
+          const hasPair = first === second || first === third || second === third;
+          const symbol = settings.symbols[first];
+          const payoutBp = allEqual && symbol?.rarity !== "legendary" ? BigInt(symbol?.triple ?? 0) * 10_000n
+            : hasPair && !allEqual ? BigInt(settings.pairPayoutBp) : 0n;
+          enumeratedNumerator += (weights[first] ?? 0n) * (weights[second] ?? 0n) * (weights[third] ?? 0n) * payoutBp;
+        }
+      }
+    }
+    const rate = calculateSlotPayoutRate(settings).fixed;
+    const expectedDenominator = totalWeight ** 3n * 10_000n;
 
-    expect(calculateSlotPayoutRate(table).fixed).toEqual({ numerator: 145n, denominator: 216n });
-    expect(calculateSlotPayoutRate(table).total).toEqual({ numerator: 145n, denominator: 216n });
+    expect(rate.numerator * expectedDenominator).toBe(enumeratedNumerator * rate.denominator);
   });
 
   it("keeps the default rate in the 85–95 percent target band (protects=the rebalance supports a 1.5× pair payout; fails_when=the published default table drifts outside target; no_claim=existing channel tables)", () => {
@@ -159,11 +242,20 @@ describe("emote slot payout rate", () => {
     expect(rate.value).toBeLessThanOrEqual(0.95);
   });
 
-  it("keeps the pre-change default table playable at the refund multiplier and locked at 1.5× (protects=saved tables balanced for refunds are read at 1× instead of jumping past 100 percent; fails_when=a legacy table without a stored pair payout reads at 1.5× or its 1× rate drifts; no_claim=other legacy tables)", () => {
+  it("migrates the current default table without changing its payout rate", () => {
+    const legacy = { ...DEFAULT_EMOTE_SLOT_SETTINGS, symbols: legacySymbols(DEFAULT_EMOTE_SLOT_SETTINGS.symbols) };
+    const read = emoteSlotSettingsReadSchema.parse(legacy);
+
+    expect(read.symbols).toEqual(DEFAULT_EMOTE_SLOT_SETTINGS.symbols);
+    expect(calculateSlotPayoutRate(read).total).toEqual(calculateSlotPayoutRate(DEFAULT_EMOTE_SLOT_SETTINGS).total);
+    expect(calculateSlotPayoutRate(read).total).toEqual({ numerator: 284_479n, denominator: 307_200n });
+  });
+
+  it("keeps the pre-change payout table at the refund multiplier after rarity migration", () => {
     const legacyTriples = [7, 7, 12, 20, 20, 2];
     const legacy = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
-      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => ({ ...symbol, triple: legacyTriples[index] ?? 2 })),
+      symbols: legacySymbols(DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => ({ ...symbol, triple: legacyTriples[index] ?? 2 }))),
     };
     Reflect.deleteProperty(legacy, "pairPayoutBp");
     const read = emoteSlotSettingsReadSchema.parse(legacy);
@@ -176,20 +268,59 @@ describe("emote slot payout rate", () => {
     expect(atOneAndAHalf.status).toBe("locked");
   });
 
-  it("marks a rate at one hundred percent as locked (protects=the exact server/client save threshold; fails_when=a rate equal to one remains allowed; no_claim=the rendered lock reason)", () => {
+  it("rounds legacy custom weights into rarity tiers and keeps jackpot flags legendary", () => {
+    const weights = [6, 4, 3, 2, 1, 99];
+    const legacy = {
+      ...DEFAULT_EMOTE_SLOT_SETTINGS,
+      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => ({
+        id: symbol.id,
+        source: symbol.source,
+        code: symbol.code,
+        name: symbol.name,
+        triple: symbol.triple,
+        weight: weights[index] ?? 1,
+        isJackpot: index === 5,
+      })),
+    };
+    const read = emoteSlotSettingsReadSchema.parse(legacy);
+
+    expect(read.symbols.map(({ rarity }) => rarity)).toEqual(["normal", "normal", "rare", "epic", "epic", "legendary"]);
+    expect(read.symbols[5]).not.toHaveProperty("weight");
+    expect(read.symbols[5]).not.toHaveProperty("isJackpot");
+  });
+
+  it("locks exactly one hundred percent and allows a rate just below it", () => {
     const settings = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
-      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => index === 0 ? { ...symbol, triple: 500 } : symbol),
+      minStake: 1,
+      jackpotSeed: 9,
+      jackpotShareBp: 0,
+      pairPayoutBp: 10_000,
+      symbols: tableFor(3).map((symbol, index) => ({
+        ...symbol,
+        rarity: index === 2 ? "legendary" as const : "epic" as const,
+        triple: 2,
+      })),
     };
+    const atOneHundred = calculateSlotPayoutRate(settings);
 
-    expect(calculateSlotPayoutRate(settings).allowed).toBe(false);
+    expect(atOneHundred.total).toEqual({ numerator: 1n, denominator: 1n });
+    expect(atOneHundred.allowed).toBe(false);
+    expect(atOneHundred.status).toBe("locked");
     expect(emoteSlotsModule.validateSettings?.(settings)).toBe("payout_rate_too_high");
+
+    const belowOneHundred = calculateSlotPayoutRate({ ...settings, jackpotSeed: 8 });
+    expect(belowOneHundred.total).toEqual({ numerator: 124n, denominator: 125n });
+    expect(belowOneHundred.allowed).toBe(true);
   });
 });
 
 describe("emote slot settings", () => {
-  it("accepts the six default rows and rejects duplicate symbols (protects=exactly six distinct reel identities and one jackpot; fails_when=a duplicate emoji or emote code is saved; no_claim=picker availability)", () => {
+  it("accepts 3, 6, and 12 rows and rejects duplicate symbols", () => {
     expect(emoteSlotSettingsSchema.safeParse(DEFAULT_EMOTE_SLOT_SETTINGS).success).toBe(true);
+    for (const count of [3, 6, 12]) {
+      expect(emoteSlotSettingsSchema.safeParse({ ...DEFAULT_EMOTE_SLOT_SETTINGS, symbols: tableFor(count) }).success).toBe(true);
+    }
     const duplicate = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
       symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => index === 1
@@ -199,18 +330,27 @@ describe("emote slot settings", () => {
     expect(emoteSlotSettingsSchema.safeParse(duplicate).success).toBe(false);
   });
 
-  it("rejects tables without exactly one jackpot row (protects=one jackpot row per reel table; fails_when=no jackpot or multiple jackpot rows pass validation; no_claim=jackpot payout calculation)", () => {
+  it("rejects tables outside the 3–12 row limits", () => {
+    expect(emoteSlotSettingsSchema.safeParse({ ...DEFAULT_EMOTE_SLOT_SETTINGS, symbols: tableFor(2) }).success).toBe(false);
+    expect(emoteSlotSettingsSchema.safeParse({ ...DEFAULT_EMOTE_SLOT_SETTINGS, symbols: tableFor(13) }).success).toBe(false);
+  });
+
+  it("requires exactly one legendary row", () => {
     const noJackpot = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
-      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol) => ({ ...symbol, isJackpot: false })),
+      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol) => ({ ...symbol, rarity: "normal" as const })),
     };
     const twoJackpots = {
       ...DEFAULT_EMOTE_SLOT_SETTINGS,
-      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => index === 0 ? { ...symbol, isJackpot: true } : symbol),
+      symbols: DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => index === 0 ? { ...symbol, rarity: "legendary" as const } : symbol),
     };
 
     expect(emoteSlotSettingsSchema.safeParse(noJackpot).success).toBe(false);
     expect(emoteSlotSettingsSchema.safeParse(twoJackpots).success).toBe(false);
+  });
+
+  it("exports the fixed draw weight for every rarity tier", () => {
+    expect(EMOTE_SLOT_RARITY_WEIGHTS).toEqual({ normal: 4, rare: 3, epic: 2, legendary: 1 });
   });
 
   it("enforces stake and multiplier bounds (protects=min/default/max order and documented limits; fails_when=unsafe or inverted values pass settings validation; no_claim=chat command parsing)", () => {

@@ -45,6 +45,7 @@ import {
 } from "../../src/modules/text_commands/contracts";
 import type { TextCommandKind, TextCommandResponseType, TextCommandStreamCondition } from "../../src/modules/text_commands/contracts";
 import { adsModule } from "../../src/modules/ads";
+import { DEFAULT_STATISTICS_EXCLUDED_LOGINS } from "../../src/modules/statistics/domain";
 import type {
   ModuleActor,
   ModuleAction,
@@ -403,7 +404,7 @@ const expectedModuleSettings = {
     timeoutTextEnabled: true,
   },
   channel_events: {},
-  temp_vips: { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false },
+  temp_vips: { defaultDurationDays: 7, maximumDurationDays: 90, announceExpiry: false, regrantMode: "add", maximumConcurrent: null },
   quiz: { answerSeconds: 30, chatQuestions: true, pot: 500, revealSeconds: 8 },
   polls: {},
   channel_points: {},
@@ -454,12 +455,12 @@ const expectedModuleSettings = {
   },
   emote_slots: {
     symbols: [
-      { id: "cherry", source: "emoji", code: "🍒", name: "Cherry", weight: 4, triple: 3, isJackpot: false },
-      { id: "lemon", source: "emoji", code: "🍋", name: "Lemon", weight: 4, triple: 3, isJackpot: false },
-      { id: "bell", source: "emoji", code: "🔔", name: "Bell", weight: 3, triple: 5, isJackpot: false },
-      { id: "star", source: "emoji", code: "⭐", name: "Star", weight: 2, triple: 8, isJackpot: false },
-      { id: "diamond", source: "emoji", code: "💎", name: "Diamond", weight: 2, triple: 8, isJackpot: false },
-      { id: "seven", source: "emoji", code: "7️⃣", name: "Seven", weight: 1, triple: 2, isJackpot: true },
+      { id: "cherry", source: "emoji", code: "🍒", name: "Cherry", rarity: "normal", triple: 3 },
+      { id: "lemon", source: "emoji", code: "🍋", name: "Lemon", rarity: "normal", triple: 3 },
+      { id: "bell", source: "emoji", code: "🔔", name: "Bell", rarity: "rare", triple: 5 },
+      { id: "star", source: "emoji", code: "⭐", name: "Star", rarity: "epic", triple: 8 },
+      { id: "diamond", source: "emoji", code: "💎", name: "Diamond", rarity: "epic", triple: 8 },
+      { id: "seven", source: "emoji", code: "7️⃣", name: "Seven", rarity: "legendary", triple: 2 },
     ],
     minStake: 15,
     defaultStake: 50,
@@ -501,6 +502,9 @@ const expectedModuleSettings = {
   raid: {
     shoutoutEnabled: true,
     shoutoutThreshold: 3,
+    actionOrder: "shoutout_first",
+    firstActionDelaySeconds: 0,
+    secondActionDelaySeconds: 0,
     textThreshold: 3,
     textLong: "Willkommen {channel}! Danke für den Raid mit {viewers} Zuschauern — schaut gerne vorbei!",
     textLongTarget: "channel_default",
@@ -543,6 +547,8 @@ const expectedModuleSettings = {
       minimumChatStatus: "everyone",
     },
     ignoredWords: [],
+    excludedLogins: [...DEFAULT_STATISTICS_EXCLUDED_LOGINS],
+    countWordsOncePerPerson: false,
   },
   points: { currencyName: "Punkte", startBonus: 100, activityAmount: 5, windowMinutes: 10, dailyCap: 150, safetyNetEnabled: true, safetyNetAmount: 50, safetyNetThreshold: "min_stake" },
   weather: {},

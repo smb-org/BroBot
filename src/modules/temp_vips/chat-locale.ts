@@ -1,4 +1,5 @@
 import type { ModuleLanguage } from "../contract";
+import { tempVipLimitReachedText } from "./locale";
 
 const formatExpiry = (expiresAt: string, language: ModuleLanguage, timeZone: string): string => {
   const instant = Date.parse(expiresAt);
@@ -53,6 +54,9 @@ const templates = {
     protectedTarget: "Der Broadcaster und der Bot können keine zeitlich begrenzten VIPs sein.",
     granted: (login: string, expiresAt: string) => `@${login} ist jetzt VIP bis ${expiresAt}.`,
     extended: (login: string, expiresAt: string) => `Das VIP von @${login} wurde bis ${expiresAt} verlängert.`,
+    replaced: (login: string, expiresAt: string) => `Die VIP-Zeit von @${login} wurde ersetzt und endet jetzt ${expiresAt}.`,
+    limitReached: (maximum: number) => tempVipLimitReachedText("de", maximum),
+    expiryAnnouncement: (name: string) => `${name} ist jetzt kein VIP mehr, die Zeit ist abgelaufen.`,
     maximumExceeded: (duration: string) => `Die Höchstdauer würde überschritten. Du kannst höchstens ${duration} hinzufügen.`,
     alreadyVip: (login: string) => `@${login} ist bereits VIP und wird nicht zeitlich vom Bot verwaltet.`,
     queued: (login: string) => `Die VIP-Änderung für @${login} wartet in der Warteschlange. Bitte gleich erneut prüfen.`,
@@ -83,6 +87,9 @@ const templates = {
     protectedTarget: "The broadcaster and bot cannot be temporary VIPs.",
     granted: (login: string, expiresAt: string) => `@${login} is now a VIP until ${expiresAt}.`,
     extended: (login: string, expiresAt: string) => `@${login}'s VIP was extended until ${expiresAt}.`,
+    replaced: (login: string, expiresAt: string) => `@${login}'s VIP time was replaced and now ends ${expiresAt}.`,
+    limitReached: (maximum: number) => tempVipLimitReachedText("en", maximum),
+    expiryAnnouncement: (name: string) => `${name} is no longer a VIP, their time is up.`,
     maximumExceeded: (duration: string) => `That exceeds the maximum duration. You can add at most ${duration}.`,
     alreadyVip: (login: string) => `@${login} is already a VIP and is not managed as a temporary VIP.`,
     queued: (login: string) => `The VIP change for @${login} is queued. Check again shortly.`,

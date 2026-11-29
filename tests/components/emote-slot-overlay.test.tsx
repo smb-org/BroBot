@@ -101,6 +101,31 @@ describe("emote slot overlay", () => {
     expect(screen.getByText("Jackpot")).toBeInTheDocument();
   });
 
+  it("adds a landed reel class for each rarity tier", () => {
+    const state = {
+      ...spinState("spin-rarities", ["🍒", "🔔", "💎"], "2030-01-01T00:00:00.000Z"),
+      symbols: [
+        { source: "emoji", code: "🍒", rarity: "rare" },
+        { source: "emoji", code: "🔔", rarity: "epic" },
+        { source: "emoji", code: "💎", rarity: "legendary" },
+      ],
+    };
+    const { container } = render(<SlotOverlay config={{}} state={state} now={Date.now()} language="en" />);
+
+    expect(container.querySelector('[data-reel-index="0"]')).toHaveClass("emote-slot-overlay__reel--rare");
+    expect(container.querySelector('[data-reel-index="1"]')).toHaveClass("emote-slot-overlay__reel--epic");
+    expect(container.querySelector('[data-reel-index="2"]')).toHaveClass("emote-slot-overlay__reel--legendary");
+  });
+
+  it("keeps older spin payloads valid and renders them without a rarity glow", () => {
+    const { container } = render(<SlotOverlay config={{}} state={spinState("spin-legacy-payload", ["🍒", "🍋", "🔔"], "2030-01-01T00:00:00.000Z")} now={Date.now()} language="en" />);
+
+    expect(screen.getByText("🍒")).toBeInTheDocument();
+    for (const reel of container.querySelectorAll('[data-testid="emote-slot-reel"]')) {
+      expect(reel.className).not.toMatch(/emote-slot-overlay__reel--(?:normal|rare|epic|legendary)/u);
+    }
+  });
+
   it("keeps the spin static and visible for six seconds with reduced motion (protects=reduced-motion users see a static result for six seconds independent of spunAt; fails_when=reels animate or the result expires before its presentation window; no_claim=animation performance on real browsers)", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2030-01-01T00:00:00.000Z"));
@@ -111,9 +136,18 @@ describe("emote slot overlay", () => {
       removeEventListener: vi.fn(),
     })));
 
-    const { container } = render(<SlotOverlay config={{}} state={spinState("spin-static", ["🍒", "🍒", "🍒"], "2029-12-31T23:59:50.000Z")} now={Date.now()} language="en" />);
+    const staticSpin = {
+      ...spinState("spin-static", ["🍒", "🍒", "🍒"], "2029-12-31T23:59:50.000Z"),
+      symbols: [
+        { source: "emoji", code: "🍒", rarity: "rare" },
+        { source: "emoji", code: "🍒", rarity: "rare" },
+        { source: "emoji", code: "🍒", rarity: "rare" },
+      ],
+    };
+    const { container } = render(<SlotOverlay config={{}} state={staticSpin} now={Date.now()} language="en" />);
     expect(screen.getByRole("group", { name: "Slot result" })).toHaveAttribute("data-reduced-motion", "true");
     expect(screen.getByText("+70")).toBeInTheDocument();
+    expect(container.querySelector('[data-reel-index="0"]')).toHaveClass("emote-slot-overlay__reel--rare");
     act(() => { vi.advanceTimersByTime(5_999); });
     expect(container.querySelector(".emote-slot-overlay")).not.toBeNull();
     act(() => { vi.advanceTimersByTime(1); });

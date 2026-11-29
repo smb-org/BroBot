@@ -5,7 +5,7 @@ import { DEFAULT_EMOTE_SLOT_SETTINGS, emoteSlotSettingsSchema } from "../../src/
 import { formatSlotReply } from "../../src/modules/emote_slots/domain/chat";
 import type { SlotSettlementResult } from "../../src/modules/emote_slots/domain/settlement";
 import { emoteSlotOverlayElement } from "../../src/modules/emote_slots/overlay/element";
-import { mergeSlotOverlayRealtimeState } from "../../src/modules/emote_slots/overlay/state";
+import { isSlotOverlayState, mergeSlotOverlayRealtimeState } from "../../src/modules/emote_slots/overlay/state";
 import { isModuleOverlayElementAddable } from "../../src/dashboard/overlay-editor-model";
 import { clearSevenTvEmoteCache, fetchSevenTvEmotes } from "../../src/modules/emote_slots/seven-tv";
 
@@ -136,7 +136,7 @@ describe("active 7TV set", () => {
 
   it("accepts a 7TV symbol in saved slot settings (protects=saved reel settings can identify a 7TV emote by its provider id; fails_when=the settings schema rejects a valid seven_tv symbol or drops its id; no_claim=whether the symbol is currently in the active set)", () => {
     const symbols = DEFAULT_EMOTE_SLOT_SETTINGS.symbols.map((symbol, index) => index === 0
-      ? { id: symbol.id, source: "seven_tv" as const, code: "pixelwave", sevenTvId: "emote-active", name: "pixelwave", weight: symbol.weight, triple: symbol.triple, isJackpot: symbol.isJackpot }
+      ? { id: symbol.id, source: "seven_tv" as const, code: "pixelwave", sevenTvId: "emote-active", name: "pixelwave", rarity: symbol.rarity, triple: symbol.triple }
       : symbol);
 
     const parsed = emoteSlotSettingsSchema.safeParse({ ...DEFAULT_EMOTE_SLOT_SETTINGS, symbols });
@@ -184,6 +184,33 @@ describe("active 7TV set", () => {
 
     expect(mergeSlotOverlayRealtimeState(previous, newer)).toMatchObject({ spinId: "spin-new", net: 20 });
     expect(mergeSlotOverlayRealtimeState(newer, previous)).toMatchObject({ spinId: "spin-new", net: 20 });
+  });
+
+  it("accepts valid rarity metadata and ignores unknown tiers in realtime payloads", () => {
+    const previous = {
+      spinId: "spin-rare",
+      login: "pixelwanderer",
+      language: "en",
+      outcome: "win",
+      spunAt: "2030-01-01T00:00:00.000Z",
+      symbols: [
+        { source: "emoji", code: "🍒", rarity: "rare" },
+        { source: "emoji", code: "🍋", rarity: "normal" },
+        { source: "emoji", code: "🔔", rarity: "epic" },
+      ],
+      net: 10,
+      jackpot: 100,
+      jackpotHit: false,
+    };
+    const newer = { ...previous, spinId: "spin-invalid-tier", spunAt: "2030-01-01T00:00:01.000Z", symbols: [
+      { source: "emoji", code: "🍒", rarity: "mythic" },
+      ...previous.symbols.slice(1),
+    ] };
+
+    expect(isSlotOverlayState(previous)).toBe(true);
+    expect(isSlotOverlayState(newer)).toBe(false);
+    expect(mergeSlotOverlayRealtimeState(null, previous)).toBe(previous);
+    expect(mergeSlotOverlayRealtimeState(previous, newer)).toBe(previous);
   });
 
   it("registers the optional slot element with a bounded size and module gate (protects=the editor has a 640-by-160 slot element that stays hidden from the add palette while disabled; fails_when=the element is missing, oversized, or not gated by emote_slots; no_claim=channel-specific editor authorization)", () => {

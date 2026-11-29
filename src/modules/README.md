@@ -216,6 +216,16 @@ dessen Ausgang mit host-erzeugten Diagnosen wie `host.chat.sent` oder
 fügt nur ein; Aufbewahrungsfrist und Zeilenlimit setzt die geplante Wartung
 (`scheduled`) separat durch.
 
+### Raids
+
+Das Raid-Modul sendet Shoutout und Willkommensgruß standardmäßig sofort und in
+dieser Reihenfolge. Die Einstellungen können Reihenfolge, Wartezeit vor der
+ersten Aktion und Abstand vor der zweiten Aktion ändern; verzögerte Aktionen
+laufen als eigene Modulalarme mit gespeichertem Text und Ziel. Sie werden bei
+offline gegangenem Stream oder deaktiviertem Modul übersprungen. Einen wegen
+Twitchs Abklingzeit abgelehnten Shoutout versucht BroBot einmal nach zwei
+Minuten erneut.
+
 Der Host mountet registrierte Modulrouten kanalbezogen unter
 `/api/channels/:channelId/modules/<id>`. Textbefehle stellen dort die
 CRUD-Routen unter `/commands` bereit. Die Host-Middleware prüft Session,
@@ -689,6 +699,14 @@ bleiben in Wörtern erhalten. Jedes normalisierte Wort zählt höchstens einmal
 pro Nachricht über alle Textfragmente hinweg, maximal 20 verschiedene Wörter
 pro Nachricht. Nachrichten, Nutzernamen und Mentions werden nicht gespeichert.
 
+`excludedLogins` ergänzt die Vorschlagsliste verbreiteter Chatbots um weitere
+Twitch-Logins; `!`-Nachrichten und BroBot bleiben unabhängig davon
+ausgeschlossen. Mit `countWordsOncePerPerson` zählt jedes Wort je Person
+höchstens einmal in einem Fünf-Minuten-Fenster. Beide Einstellungen gelten ab
+dem Speichern für neue Nachrichten. Die Zuordnung aus Personen-ID und Wörtern
+liegt nur flüchtig im Durable Object und wird beim Fensterwechsel gelöscht.
+Sie ist auf 50.000 Paare begrenzt; weitere Paare werden wie bisher gezählt.
+
 Das DO puffert Wortzähler in einer instanzgebundenen Map und schreibt sie erst
 beim Fünf-Minuten-Statistik-Alarm mit mehrzeiligen SQLite-Upserts. Eine Eviction
 vor dem Alarm kann ungefähr das ungeflushte Intervall verlieren. Je Stream
@@ -1144,7 +1162,8 @@ lässt ihn vorgemerkt.
 
 ### Emote-Slots: Auszahlungen und Wahrscheinlichkeiten
 
-Die Standardwalzen verwenden die Gewichte `4, 4, 3, 2, 2, 1`; die
+Die Standardwalzen haben die Seltenheiten Normal, Normal, Selten, Episch,
+Episch und Legendär mit festen Ziehgewichten `4, 4, 3, 2, 2, 1`; die
 Nicht-Jackpot-Dreifachauszahlungen sind `3×, 3×, 5×, 8×, 8×`. Ein Paar zahlt
 standardmäßig `1,5×` des Einsatzes. Bei einem Mindesteinsatz von 15 Punkten
 wird das Paar auf 22 Punkte abgerundet. Für diese Tabelle sind die
@@ -1154,9 +1173,14 @@ Dreifachtreffer und 0,02 % Jackpot (drei Siebenen). Die Quote wird bei
 erlaubten Einsätze: Paarzahlung und Jackpotanteil gehen ungerundet ein, der
 Startwert wird anhand der Jackpotchance beim Mindesteinsatz eingerechnet.
 Die tatsächlichen Auszahlungen liegen bei jeder Einsatzhöhe höchstens leicht
-darunter. Mit 700 Basispunkten Jackpotanteil und dem 500-Punkte-Startwert
+darunter. Beim Lesen erhalten alte benutzerdefinierte Gewichte ab 4 die
+Seltenheit Normal, 3 Selten und höchstens 2 Episch; ein altes Jackpot-Flag wird
+zu Legendär und die neue Form wird erst beim nächsten Speichern geschrieben.
+Mit 700 Basispunkten Jackpotanteil und dem 500-Punkte-Startwert
 beträgt die erwartete Gesamtauszahlung exakt `284.479/307.200`, also rund
 92,6 %.
+Eine Tabelle enthält 3–12 Symbole und genau ein Legendär-Symbol; die Seltenheit
+bestimmt das Ziehgewicht.
 
 Gespeicherte Einstellungen ohne Paarfaktor stammen aus der Zeit, in der ein
 Paar den Einsatz zurückgab; ihre Tabellen sind darauf abgestimmt. Beim Lesen
@@ -1590,6 +1614,14 @@ gelöscht; im Round-Ergebnis bleiben Fragen, Antwortverteilungen, Teilnehmerzahl
 Trefferquote und die Rangliste für Ergebnisanzeige und Statistiken erhalten.
 Phasen-, Lösungs- und Ergebnisereignisse werden über Quiz-Realtime-Nachrichten
 für das spätere Overlay-Modul veröffentlicht.
+
+## Temporäre VIPs (`temp_vips`)
+
+`!vip` vergibt ein zeitlich begrenztes VIP; erneute Vergaben addieren die Dauer
+standardmäßig zur Restzeit und können alternativ die Restzeit ersetzen. Eine
+optionale Obergrenze zählt aktive und bereits angenommene, noch nicht von Twitch
+bestätigte Vergaben gemeinsam. Ist „Ablauf im Chat melden“ aktiv, kündigt der Bot
+das Entfernen nach Ablauf einmalig an; verspätete Meldungen werden verworfen.
 
 ## Song-Wünsche (`song_requests`)
 
