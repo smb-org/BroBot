@@ -11,6 +11,9 @@ const REQUIRED_SECRET_NAMES = [
   "PLATFORM_USER_IDS",
   "SPOTIFY_CLIENT_ID",
   "SPOTIFY_CLIENT_SECRET",
+] as const;
+
+const OPTIONAL_SECRET_NAMES = [
   "DISCORD_CLIENT_ID",
   "DISCORD_CLIENT_SECRET",
   "DISCORD_BOT_TOKEN",
@@ -104,6 +107,10 @@ export const getMissingBindings = (env: Env): string[] => [
     } catch {
       return true;
     }
+  }),
+  ...OPTIONAL_SECRET_NAMES.filter((name) => {
+    const value = secretValue(env, name);
+    return typeof value === "string" && value.length > 0 && PLACEHOLDER_PATTERN.test(value);
   }),
 ];
 

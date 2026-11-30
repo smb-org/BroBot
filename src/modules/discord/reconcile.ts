@@ -5,6 +5,7 @@ import {
   DiscordRequestError,
   discordApiRequest,
   getDiscordGuildMember,
+  isDiscordConfigured,
   readDiscordGuildState,
   type DiscordEnvironment,
 } from "./adapters/discord";
@@ -759,6 +760,7 @@ export const discordReconcileAlarm = async (context: ModuleAlarmContext): Promis
     throw new Error("Discord role reconciliation is missing its channel job runtime.");
   }
   job.assertCurrent();
+  if (!isDiscordConfigured(environment)) return { state: "not_available" };
   const now = Date.now();
   const barrier = readSql(context, (sql) => readDiscordReconcileMutationBarrier(sql));
   if (barrier !== null && barrier.expiresAt > now) {

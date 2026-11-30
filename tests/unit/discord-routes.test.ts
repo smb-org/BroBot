@@ -23,6 +23,7 @@ const createEnvironment = (database: TestD1Database, configured = true): Env => 
   SESSION_COOKIE_KEYS: SESSION_KEYS,
   DISCORD_CLIENT_ID: configured ? "fictional-discord-client" : "",
   DISCORD_CLIENT_SECRET: configured ? "fictional-discord-secret" : "",
+  DISCORD_BOT_TOKEN: configured ? "fictional-discord-bot-token" : "",
   DISCORD_API_BASE: "http://127.0.0.1:8792/api/v10",
 } as unknown as Env);
 
@@ -179,6 +180,46 @@ describe("Discord link routes", () => {
     await expect(response.json()).resolves.toEqual({ configured: false, signedIn: false, link: null });
   });
 
+  it("does not start account linking with a partial Discord configuration", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const environment = { ...createEnvironment(database), DISCORD_BOT_TOKEN: undefined } as unknown as Env;
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await discordRouter.fetch(new Request(`${ORIGIN}/auth/discord`), environment);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/discord/link?discord=unavailable`);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("does not consume an account OAuth transaction after Discord secrets are removed", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const environment = createEnvironment(database);
+    const started = await startOAuth(environment);
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    const unconfigured = {
+      ...environment,
+      DISCORD_CLIENT_ID: undefined,
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    } as unknown as Env;
+
+    const callback = await discordRouter.fetch(new Request(
+      `${ORIGIN}/auth/discord/callback?code=fictional-code&state=${encodeURIComponent(started.state)}`,
+      { headers: { Cookie: `${DISCORD_OAUTH_STATE_COOKIE}=${started.nonce}` } },
+    ), unconfigured);
+
+    expect(callback.status).toBe(302);
+    expect(callback.headers.get("location")).toBe(`${ORIGIN}/discord/link?discord=unavailable`);
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(database.prepare("SELECT used_at FROM discord_oauth_transactions").first())
+      .resolves.toEqual({ used_at: null });
+  });
+
   it("returns each linked viewer's connected-channel status from the channel object", async () => {
     const database = new TestD1Database();
     databases.push(database);
@@ -273,6 +314,58 @@ describe("Discord link routes", () => {
     expect((await discordRouter.fetch(request(ORIGIN), environment)).status).toBe(204);
     await expect(getDiscordLink(environment.DB, "80351110224678912")).resolves.toBeNull();
   });
+
+  it.each([{ barrierHeld: false }, { barrierHeld: true }])(
+    "does not unlink or take a reconciliation barrier without Discord secrets (barrier held: $barrierHeld)",
+    async ({ barrierHeld }) => {
+      const database = new TestD1Database();
+      databases.push(database);
+      const channelId = "discord-unconfigured-unlink-channel";
+      const discordUserId = "80351110224678912";
+      const connectedAt = "2026-11-26T10:00:00.000Z";
+      await insertChannel(database, channelId);
+      await database.prepare(
+        "INSERT INTO discord_guilds (channel_id, guild_id, connected_at, connected_by) VALUES (?, ?, ?, ?)",
+      ).bind(channelId, "990000000000000101", connectedAt, "fictional-operator").run();
+      const beginDiscordReconcileMutation = vi.fn(() => Promise.resolve(barrierHeld ? null : "fictional-mutation-token"));
+      const environment = {
+        ...createEnvironment(database, false),
+        CHANNEL: {
+          idFromName: (id: string) => id,
+          get: () => ({
+            beginDiscordReconcileMutation,
+            endDiscordReconcileMutation: vi.fn(() => Promise.resolve(undefined)),
+          }),
+        },
+      } as unknown as Env;
+      await replaceDiscordLink(environment.DB, {
+        discordUserId,
+        twitchUserId: "141981764",
+        discordUsername: "nightowl",
+        twitchLogin: "nightowl_dev",
+        linkedAt: "2026-11-24T10:00:00.000Z",
+        verifiedAt: "2026-11-24T10:00:00.000Z",
+      });
+      const viewer = createDiscordViewerSession(discordUserId, new Date().toISOString());
+      const viewerCookie = await serializeDiscordViewerSession(viewer, SESSION_KEYS);
+      const csrfToken = await createCsrfToken(viewer.sessionId, SESSION_KEYS, new Date().toISOString());
+      const response = await discordRouter.fetch(new Request(`${ORIGIN}/api/discord/unlink`, {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          Cookie: `${viewerCookie.split(";", 1)[0] ?? ""};__Host-brobot_discord_csrf=${csrfToken}`,
+          "X-CSRF-Token": csrfToken,
+        },
+      }), environment);
+
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({ error: "discord_not_available" });
+      expect(beginDiscordReconcileMutation).not.toHaveBeenCalled();
+      await expect(getDiscordLink(environment.DB, discordUserId)).resolves.toMatchObject({ twitchLogin: "nightowl_dev" });
+      await expect(database.prepare("SELECT channel_id AS channelId FROM discord_guilds WHERE channel_id = ?")
+        .bind(channelId).first()).resolves.toEqual({ channelId });
+    },
+  );
 
   it("does not accept a Discord viewer cookie as a dashboard session", async () => {
     const database = new TestD1Database();

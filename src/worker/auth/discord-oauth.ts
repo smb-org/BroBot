@@ -1,5 +1,5 @@
 import { parseKeyRing, signJson, verifyJson } from "./crypto";
-import { discordAuthorizationUrl, type DiscordEnvironment } from "../../modules/discord/adapters/discord";
+import { discordAuthorizationUrl, isDiscordConfigured, type DiscordEnvironment } from "../../modules/discord/adapters/discord";
 
 export const DISCORD_OAUTH_STATE_COOKIE = "__Host-brobot_discord_oauth_state";
 export const DISCORD_VIEWER_COOKIE = "__Host-brobot_discord_viewer";
@@ -43,9 +43,7 @@ export const beginDiscordOAuth = async (
   redirectUri: string,
   now: string,
 ): Promise<{ authorizationUrl: string; stateNonce: string }> => {
-  if (!environment.DISCORD_CLIENT_ID || !environment.DISCORD_CLIENT_SECRET) {
-    throw new Error("Discord OAuth is not configured.");
-  }
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const stateId = randomString(24);
   const nonce = randomString(24);
   const expiresAt = new Date(Date.parse(now) + DISCORD_OAUTH_STATE_TTL_MS).toISOString();

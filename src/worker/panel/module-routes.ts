@@ -68,6 +68,7 @@ import { fetchTwitchUsersById } from "../twitch/user-resolution";
 import { readTextBlockGraphRevision, textBlockWriteGuard } from "../../modules/contracts/text-block-write-guard";
 import { effectiveEventTemplateDeclarations } from "../../modules/contracts/text-block-validation";
 import { defaultModuleActivationOperations, runModuleActivationPostCommit } from "../module-activation";
+import { isDiscordConfigured } from "../../modules/discord/adapters/discord";
 
 interface ModuleRouteEnvironment {
   Bindings: Env;
@@ -935,6 +936,9 @@ moduleRouter.patch("/api/channels/:channelId/modules/:moduleId/settings", async 
   if (!canManageModules(context.get("channelRole"))) return manageDenied(context);
   const module = MODULES.find((candidate) => candidate.id === context.req.param("moduleId"));
   if (module === undefined) return context.json({ error: "module_unknown" }, 404);
+  if (module.id === "discord" && !isDiscordConfigured(context.env)) {
+    return context.json({ error: "discord_not_available" }, 503);
+  }
   const channelId = context.req.param("channelId");
   const stored = await getChannelModuleForChannel(context.env.DB, channelId, module.id);
   if (stored === null) return context.json({ error: "module_not_configured" }, 404);
@@ -1136,6 +1140,9 @@ moduleRouter.patch("/api/channels/:channelId/modules/:moduleId", async (context)
   const moduleId = context.req.param("moduleId");
   const module = MODULES.find((candidate) => candidate.id === moduleId);
   if (module === undefined) return context.json({ error: "module_unknown" }, 404);
+  if (module.id === "discord" && !isDiscordConfigured(context.env)) {
+    return context.json({ error: "discord_not_available" }, 503);
+  }
 
   const body = await readJsonBody(context.req.raw);
   const enabled = body?.enabled;

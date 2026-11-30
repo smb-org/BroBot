@@ -14,6 +14,8 @@ const databases: TestD1Database[] = [];
 const environment = {
   APP_ENV: "local" as const,
   DISCORD_API_BASE: "http://discord.example/api/v10",
+  DISCORD_CLIENT_ID: "fictional-discord-client",
+  DISCORD_CLIENT_SECRET: "fictional-discord-secret",
   DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
 };
 
@@ -88,5 +90,34 @@ describe("global Discord bot token lock", () => {
     await expect(probeDiscordBotToken(environment, db, new Date(retryAt).toISOString(), fetcher))
       .resolves.toMatchObject({ ok: true, wasLocked: true, probed: true });
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    {
+      name: "absent secrets",
+      environment: { APP_ENV: "local" as const, DISCORD_API_BASE: environment.DISCORD_API_BASE },
+    },
+    {
+      name: "partial secrets",
+      environment: {
+        APP_ENV: "local" as const,
+        DISCORD_API_BASE: environment.DISCORD_API_BASE,
+        DISCORD_CLIENT_ID: environment.DISCORD_CLIENT_ID,
+        DISCORD_CLIENT_SECRET: environment.DISCORD_CLIENT_SECRET,
+      },
+    },
+  ])("leaves a seeded token lock unchanged and skips probing with $name", async ({ environment: unconfigured }) => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const db = database as unknown as D1Database;
+    await setDiscordBotTokenLock(db, "2026-11-26T10:00:00.000Z");
+    const previous = await readDiscordBotTokenLock(db);
+    const fetcher = vi.fn<typeof fetch>();
+
+    await expect(probeDiscordBotToken(unconfigured, db, "2026-11-26T11:00:00.000Z", fetcher))
+      .resolves.toEqual({ ok: false, wasLocked: true, probed: false });
+
+    await expect(readDiscordBotTokenLock(db)).resolves.toEqual(previous);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });

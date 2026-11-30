@@ -52,10 +52,7 @@
       "OVERLAY_TOKEN_PEPPER",
       "PLATFORM_USER_IDS",
       "SPOTIFY_CLIENT_ID",
-      "SPOTIFY_CLIENT_SECRET",
-      "DISCORD_CLIENT_ID",
-      "DISCORD_CLIENT_SECRET",
-      "DISCORD_BOT_TOKEN"
+      "SPOTIFY_CLIENT_SECRET"
     ]
   },
   "observability": {
@@ -107,10 +104,7 @@
           "OVERLAY_TOKEN_PEPPER",
           "PLATFORM_USER_IDS",
           "SPOTIFY_CLIENT_ID",
-          "SPOTIFY_CLIENT_SECRET",
-          "DISCORD_CLIENT_ID",
-          "DISCORD_CLIENT_SECRET",
-          "DISCORD_BOT_TOKEN"
+          "SPOTIFY_CLIENT_SECRET"
         ]
       },
       "observability": {
@@ -162,10 +156,7 @@
           "OVERLAY_TOKEN_PEPPER",
           "PLATFORM_USER_IDS",
           "SPOTIFY_CLIENT_ID",
-          "SPOTIFY_CLIENT_SECRET",
-          "DISCORD_CLIENT_ID",
-          "DISCORD_CLIENT_SECRET",
-          "DISCORD_BOT_TOKEN"
+          "SPOTIFY_CLIENT_SECRET"
         ]
       },
       "observability": {

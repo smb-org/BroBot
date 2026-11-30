@@ -12,7 +12,7 @@ import { getTokenEncryptionKeys } from "../../src/worker/auth/crypto";
 type CheckSecretListDrift = (config: object, failures: string[]) => Promise<void>;
 const checkSecretListDriftTyped = checkSecretListDrift as unknown as CheckSecretListDrift;
 
-// Regression guard: REQUIRED_SECRET_NAMES (src/worker/index.ts),
+// Regression guard: REQUIRED_SECRET_NAMES (src/worker/config.ts),
 // secrets.required (wrangler.jsonc), and deploymentBindings
 // (scripts/verify-deployment-config.mjs) must match. Calls the
 // verify script directly instead of rebuilding the extraction here.
@@ -29,9 +29,6 @@ describe("Secret name drift", () => {
       "PLATFORM_USER_IDS",
       "SPOTIFY_CLIENT_ID",
       "SPOTIFY_CLIENT_SECRET",
-      "DISCORD_CLIENT_ID",
-      "DISCORD_CLIENT_SECRET",
-      "DISCORD_BOT_TOKEN",
     ];
     const config = {
       secrets: { required: [...required] },

@@ -48,6 +48,7 @@ const sqlFor = (): SqlStorage => {
 
 interface ReconcileHarnessOptions {
   noConnection?: boolean;
+  discordConfigured?: boolean;
   members?: readonly { discordUserId: string; twitchUserId: string; login?: string }[];
   mapping?: { vip: string | null; moderator: string | null };
   rolePresent?: boolean;
@@ -187,7 +188,11 @@ const makeHarness = async (options: ReconcileHarnessOptions = {}) => {
     environment: {
       APP_ENV: "local",
       DISCORD_API_BASE: "http://discord.example/api/v10",
-      DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
+      ...(options.discordConfigured === false ? {} : {
+        DISCORD_CLIENT_ID: "fictional-discord-client",
+        DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+        DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
+      }),
     },
     channelId: CHANNEL_ID,
     channelJob: {
@@ -264,6 +269,14 @@ afterEach(() => {
 });
 
 describe("Discord channel job reconciliation", () => {
+  it("does not contact Discord when the optional secrets are absent", async () => {
+    const harness = await makeHarness({ discordConfigured: false });
+
+    await expect(discordReconcileAlarm(harness.context)).resolves.toEqual({ state: "not_available" });
+
+    expect(harness.requestCalls).toEqual([]);
+  });
+
   it("grants a missing mapped role, records it, and removes it after a complete rank loss", async () => {
     const harness = await makeHarness();
 

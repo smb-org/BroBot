@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type { DryRunEntryReport } from "../../contracts/dry-run";
 import type { BotModule, ModuleAlarmContext, ModuleDryRunContext, ModuleEvent, ModuleExecutionContext, ModuleResult } from "../contract";
 import { DISCORD_COMMAND, DISCORD_LINK_PAGE_PATH, DISCORD_MODULE_ID, discordSettingsSchema } from "./contracts";
+import { isDiscordConfigured } from "./adapters/discord";
 import { discordCatalog } from "./locale";
 import { getDiscordLinkByTwitchUserId, getDiscordServerConnection } from "./repository";
 import { discordReconcileAlarm } from "./reconcile";
@@ -66,8 +67,8 @@ const handleDiscordEvent = async (event: ModuleEvent<z.output<typeof settingsSch
   }
   const twitchUserId = eventUserId(event);
   const environment = context.environment;
-  if (twitchUserId === null || environment?.CHANNEL === undefined ||
-      context.sendChat === undefined || !event.settings.chatHintEnabled) return { actions: [], diagnostics: [] };
+  if (environment === undefined || !isDiscordConfigured(environment)) return { actions: [], diagnostics: [] };
+  if (twitchUserId === null || context.sendChat === undefined || !event.settings.chatHintEnabled) return { actions: [], diagnostics: [] };
   const connection = await getDiscordServerConnection(context.DB, event.channelId);
   if (connection === null) return { actions: [], diagnostics: [] };
   const rankType = event.subscriptionType === "channel.vip.add" ? "vip" : "moderator";

@@ -83,6 +83,21 @@ afterEach(() => {
 });
 
 describe("Discord server OAuth state", () => {
+  it("does not create an invite transaction with a partial Discord configuration", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const partial = { ...environment(database as unknown as D1Database), DISCORD_BOT_TOKEN: undefined };
+
+    await expect(beginDiscordServerOAuth(
+      partial,
+      "discord-server-unconfigured",
+      "member-one",
+      `${ORIGIN}/auth/discord/server/callback`,
+      NOW,
+      authorizeModuleManagementMutation("discord-server-unconfigured", { userId: "member-one", sessionId: "session-member-one" }, NOW),
+    )).rejects.toThrow("Discord is not configured");
+  });
+
   it("binds a short-lived single-use state to channel, member, and browser", async () => {
     const database = new TestD1Database();
     databases.push(database);
@@ -181,6 +196,16 @@ describe("Discord server adapter", () => {
       .resolves.toMatchObject({ state: "role_too_low" });
     await expect(readDiscordGuildState(configured, GUILD_ID, { vip: null, moderator: null }, vi.fn<typeof fetch>(() => Promise.reject(new Error("timeout")))))
       .resolves.toMatchObject({ state: "could_not_check" });
+  });
+
+  it("reports an incomplete configuration as unavailable without contacting Discord", async () => {
+    const requests = vi.fn<typeof fetch>();
+    const partial = { ...environment({} as D1Database), DISCORD_BOT_TOKEN: undefined };
+
+    await expect(readDiscordGuildState(partial, GUILD_ID, { vip: null, moderator: null }, requests))
+      .resolves.toMatchObject({ state: "not_available" });
+
+    expect(requests).not.toHaveBeenCalled();
   });
 
   it.each([
