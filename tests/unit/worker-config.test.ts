@@ -79,6 +79,30 @@ describe("Health check binding validation", () => {
     expect(missingBindings).toEqual([]);
   });
 
+  it("keeps health healthy when Discord secrets are absent", async () => {
+    const health = await getHealthStatus(environment(Buffer.alloc(32, 4).toString("base64url"), {
+      DISCORD_CLIENT_ID: undefined,
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    }));
+
+    expect(health).toMatchObject({ status: "ok", missingBindings: [], statusCode: 200 });
+  });
+
+  it("reports optional Discord placeholders as a health error", async () => {
+    const health = await getHealthStatus(environment(Buffer.alloc(32, 4).toString("base64url"), {
+      DISCORD_CLIENT_ID: "replace-with-discord-client-id",
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    }));
+
+    expect(health).toMatchObject({
+      status: "misconfigured",
+      missingBindings: ["DISCORD_CLIENT_ID"],
+      statusCode: 503,
+    });
+  });
+
   it("accepts an empty operator array and reads valid ids as a set", () => {
     const validPepper = Buffer.alloc(32, 4).toString("base64url");
     const env = environment(validPepper, {

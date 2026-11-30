@@ -27,6 +27,22 @@ afterEach(() => {
 });
 
 describe("Discord OAuth state", () => {
+  it("does not create OAuth state with a partial Discord configuration", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+
+    await expect(beginDiscordOAuth(
+      database as unknown as D1Database,
+      {
+        SESSION_COOKIE_KEYS: keys,
+        DISCORD_CLIENT_ID: "fictional-discord-client",
+        DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+      },
+      "https://brobot.example/auth/discord/callback",
+      "2026-11-24T10:00:00.000Z",
+    )).rejects.toThrow("Discord is not configured");
+  });
+
   it("binds state to the starting browser and consumes it once", async () => {
     const database = new TestD1Database();
     databases.push(database);
@@ -34,6 +50,7 @@ describe("Discord OAuth state", () => {
       SESSION_COOKIE_KEYS: keys,
       DISCORD_CLIENT_ID: "fictional-discord-client",
       DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+      DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
     };
     const started = await beginDiscordOAuth(
       database as unknown as D1Database,
@@ -64,6 +81,7 @@ describe("Discord API adapter", () => {
     APP_ENV: "local" as const,
     DISCORD_CLIENT_ID: "fictional-discord-client",
     DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+    DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
     DISCORD_API_BASE: "http://127.0.0.1:8792/api/v10",
   };
 

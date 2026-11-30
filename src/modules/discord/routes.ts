@@ -7,7 +7,7 @@ import {
   discordSelectableRoles,
   readDiscordGuildState,
   DiscordRequestError,
-  type DiscordEnvironment,
+  isDiscordConfigured,
 } from "./adapters/discord";
 import {
   claimDiscordServerDisconnect,
@@ -61,11 +61,6 @@ type RequestBody = Record<string, unknown>;
 const channel = (context: RouteContext): string => context.req.param("channelId") ?? "";
 const isManager = (context: RouteContext): boolean => canManage(context.get("channelRole"));
 const managerDenied = (context: RouteContext): Response => context.json({ error: "discord_manager_required" }, 403);
-const configured = (environment: DiscordEnvironment): boolean =>
-  typeof environment.DISCORD_CLIENT_ID === "string" && environment.DISCORD_CLIENT_ID.length > 0 &&
-  typeof environment.DISCORD_CLIENT_SECRET === "string" && environment.DISCORD_CLIENT_SECRET.length > 0 &&
-  typeof environment.DISCORD_BOT_TOKEN === "string" && environment.DISCORD_BOT_TOKEN.length > 0;
-
 const bodyFrom = async (request: Request): Promise<RequestBody | null> => {
   try {
     const value: unknown = await request.json();
@@ -93,7 +88,7 @@ const discordServerRoutes = new Hono<ModuleRouteEnvironment>();
 
 discordServerRoutes.get("/server", async (context) => {
   withNoStore(context);
-  if (!configured(context.env)) {
+  if (!isDiscordConfigured(context.env)) {
     return context.json({ configured: false, connection: null, mappings: { vip: null, moderator: null }, state: "not_available", guildName: null, roles: [], rolesAvailable: false, botHighestRolePosition: null, teardown: false, disconnecting: false, teardownRemaining: 0, locked: false, globalTokenLocked: false, chatHintEnabled: true, hintSettingsRevision: 0 });
   }
   const channelId = channel(context);
@@ -179,7 +174,7 @@ discordServerRoutes.get("/server", async (context) => {
 discordServerRoutes.post("/server/oauth/start", async (context) => {
   withNoStore(context);
   if (!isManager(context)) return managerDenied(context);
-  if (!configured(context.env)) return context.json({ error: "discord_not_available" }, 503);
+  if (!isDiscordConfigured(context.env)) return context.json({ error: "discord_not_available" }, 503);
   const begin = context.get("beginDiscordServerOAuth");
   if (begin === undefined) return context.json({ error: "discord_oauth_unavailable" }, 503);
   try {
@@ -225,7 +220,7 @@ discordServerRoutes.post("/server/mappings", async (context) => {
         if (locks.serverLocked || locks.mappingLocked || locks.globalTokenLocked) {
           currentRoles = await object.readDiscordCachedRoles();
         } else {
-          if (!configured(context.env)) return context.json({ error: "discord_not_available" }, 503);
+          if (!isDiscordConfigured(context.env)) return context.json({ error: "discord_not_available" }, 503);
           let current;
           try {
             current = await readDiscordGuildState(context.env, guildId, authoritativePrevious);

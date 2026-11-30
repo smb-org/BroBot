@@ -23,6 +23,7 @@ const createEnvironment = (database: TestD1Database, configured = true): Env => 
   SESSION_COOKIE_KEYS: SESSION_KEYS,
   DISCORD_CLIENT_ID: configured ? "fictional-discord-client" : "",
   DISCORD_CLIENT_SECRET: configured ? "fictional-discord-secret" : "",
+  DISCORD_BOT_TOKEN: configured ? "fictional-discord-bot-token" : "",
   DISCORD_API_BASE: "http://127.0.0.1:8792/api/v10",
 } as unknown as Env);
 
@@ -177,6 +178,20 @@ describe("Discord link routes", () => {
     const response = await discordRouter.fetch(new Request(`${ORIGIN}/api/discord/link`), createEnvironment(database, false));
 
     await expect(response.json()).resolves.toEqual({ configured: false, signedIn: false, link: null });
+  });
+
+  it("does not start account linking with a partial Discord configuration", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const environment = { ...createEnvironment(database), DISCORD_BOT_TOKEN: undefined } as unknown as Env;
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await discordRouter.fetch(new Request(`${ORIGIN}/auth/discord`), environment);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/discord/link?discord=unavailable`);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("returns each linked viewer's connected-channel status from the channel object", async () => {

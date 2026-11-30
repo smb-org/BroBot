@@ -1,4 +1,9 @@
-import { DiscordRequestError, discordApiRequest, type DiscordEnvironment } from "../../modules/discord/adapters/discord";
+import {
+  DiscordRequestError,
+  discordApiRequest,
+  isDiscordConfigured,
+  type DiscordEnvironment,
+} from "../../modules/discord/adapters/discord";
 
 export interface DiscordBotTokenLock {
   lockedAt: string;
@@ -70,6 +75,7 @@ export const probeDiscordBotToken = async (
 ): Promise<{ ok: boolean; wasLocked: boolean; probed: boolean }> => {
   const previous = await readDiscordBotTokenLock(db);
   if (previous === null) return { ok: false, wasLocked: false, probed: false };
+  if (!isDiscordConfigured(environment)) return { ok: false, wasLocked: true, probed: false };
   const claimedAt = new Date(Math.max(Date.parse(now), Date.parse(previous.lastProbeAt) + 1)).toISOString();
   const token = crypto.randomUUID();
   if (!await claimDiscordBotTokenProbe(db, previous.lastProbeAt, claimedAt, token,

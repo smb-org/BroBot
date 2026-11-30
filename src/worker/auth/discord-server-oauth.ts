@@ -2,6 +2,7 @@ import { parseKeyRing, signJson, verifyJson } from "./crypto";
 import type { ModuleMutationAuthorization } from "../../modules/contract";
 import {
   discordServerAuthorizationUrl,
+  isDiscordConfigured,
   type DiscordEnvironment,
 } from "../../modules/discord/adapters/discord";
 
@@ -50,9 +51,7 @@ export const beginDiscordServerOAuth = async (
   now: string,
   authorization: ModuleMutationAuthorization,
 ): Promise<{ authorizationUrl: string; state: string; stateNonce: string; expiresAt: string }> => {
-  if (!environment.DISCORD_CLIENT_ID || !environment.DISCORD_CLIENT_SECRET) {
-    throw new Error("Discord server OAuth is not configured.");
-  }
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const stateId = randomString(24);
   const nonce = randomString(24);
   const expiresAt = new Date(Date.parse(now) + STATE_TTL_MS).toISOString();

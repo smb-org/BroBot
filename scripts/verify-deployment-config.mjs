@@ -18,6 +18,8 @@ const deploymentBindings = [
   "PLATFORM_USER_IDS",
   "SPOTIFY_CLIENT_ID",
   "SPOTIFY_CLIENT_SECRET",
+];
+const optionalDeploymentSecrets = [
   "DISCORD_CLIENT_ID",
   "DISCORD_CLIENT_SECRET",
   "DISCORD_BOT_TOKEN",
@@ -28,6 +30,7 @@ const compatibilitySecretAliases = {
 };
 const acceptedSecretNameSet = new Set([
   ...deploymentBindings,
+  ...optionalDeploymentSecrets,
   ...Object.values(compatibilitySecretAliases).flat(),
 ]);
 const keyRingSecretNames = new Set([
@@ -260,7 +263,7 @@ const validateDeploymentValues = (environment, values, required) => {
   const missing = required.filter((name) => configuredSecretValue(values, name) === undefined);
   if (missing.length > 0) failures.push(`Werte fehlen: ${missing.join(", ")}`);
 
-  const placeholders = required.flatMap((name) => secretNamesFor(name)).filter((name) => {
+  const placeholders = [...required.flatMap((name) => secretNamesFor(name)), ...optionalDeploymentSecrets].filter((name) => {
     const value = values[name];
     return value !== undefined && placeholderPattern.test(value);
   });

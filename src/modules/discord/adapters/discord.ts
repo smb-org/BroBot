@@ -4,12 +4,27 @@ import type { DiscordServerConnectionState, DiscordServerRole } from "../contrac
 declare global {
   interface Env {
     DISCORD_API_BASE?: string;
+    // Optional secrets: not in wrangler.jsonc, so `wrangler types` does not emit them.
+    DISCORD_CLIENT_ID?: string | undefined;
+    DISCORD_CLIENT_SECRET?: string | undefined;
+    DISCORD_BOT_TOKEN?: string | undefined;
   }
 }
 
 export type DiscordEnvironment = Partial<Pick<Env,
   "APP_ENV" | "DISCORD_CLIENT_ID" | "DISCORD_CLIENT_SECRET" | "DISCORD_API_BASE" | "DISCORD_BOT_TOKEN"
 >>;
+
+export const isDiscordConfigured = (
+  environment: DiscordEnvironment,
+): environment is DiscordEnvironment & {
+  DISCORD_CLIENT_ID: string;
+  DISCORD_CLIENT_SECRET: string;
+  DISCORD_BOT_TOKEN: string;
+} =>
+  typeof environment.DISCORD_CLIENT_ID === "string" && environment.DISCORD_CLIENT_ID.length > 0 &&
+  typeof environment.DISCORD_CLIENT_SECRET === "string" && environment.DISCORD_CLIENT_SECRET.length > 0 &&
+  typeof environment.DISCORD_BOT_TOKEN === "string" && environment.DISCORD_BOT_TOKEN.length > 0;
 
 interface DiscordToken {
   access_token: string;
@@ -72,9 +87,7 @@ export const discordAuthorizationUrl = (
   redirectUri: string,
   state: string,
 ): string => {
-  if (environment.DISCORD_CLIENT_ID === undefined || environment.DISCORD_CLIENT_ID.length === 0) {
-    throw new Error("Discord OAuth is not configured.");
-  }
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const url = new URL("/oauth2/authorize", configuredBase(environment).origin);
   url.searchParams.set("client_id", environment.DISCORD_CLIENT_ID);
   url.searchParams.set("response_type", "code");
@@ -90,11 +103,9 @@ export const exchangeDiscordCode = async (
   code: string,
   fetcher: typeof fetch = fetch,
 ): Promise<DiscordToken> => {
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const clientId = environment.DISCORD_CLIENT_ID;
   const clientSecret = environment.DISCORD_CLIENT_SECRET;
-  if (clientId === undefined || clientId.length === 0 || clientSecret === undefined || clientSecret.length === 0) {
-    throw new Error("Discord OAuth is not configured.");
-  }
   const { origin } = configuredBase(environment);
   const response = await fetcher(new URL("/api/oauth2/token", origin), {
     method: "POST",
@@ -130,9 +141,7 @@ export const discordServerAuthorizationUrl = (
   redirectUri: string,
   state: string,
 ): string => {
-  if (environment.DISCORD_CLIENT_ID === undefined || environment.DISCORD_CLIENT_ID.length === 0) {
-    throw new Error("Discord OAuth is not configured.");
-  }
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const url = new URL("/oauth2/authorize", configuredBase(environment).origin);
   url.searchParams.set("client_id", environment.DISCORD_CLIENT_ID);
   url.searchParams.set("response_type", "code");
@@ -149,11 +158,9 @@ export const exchangeDiscordServerCode = async (
   code: string,
   fetcher: typeof fetch = fetch,
 ): Promise<{ guildId: string }> => {
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const clientId = environment.DISCORD_CLIENT_ID;
   const clientSecret = environment.DISCORD_CLIENT_SECRET;
-  if (clientId === undefined || clientId.length === 0 || clientSecret === undefined || clientSecret.length === 0) {
-    throw new Error("Discord OAuth is not configured.");
-  }
   const { origin } = configuredBase(environment);
   const response = await fetcher(new URL("/api/oauth2/token", origin), {
     method: "POST",
@@ -190,8 +197,8 @@ export const discordApiRequest = async <Value = unknown>(
   auditLogReason?: string,
   fetcher: typeof fetch = fetch,
 ): Promise<Value | undefined> => {
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const token = environment.DISCORD_BOT_TOKEN;
-  if (token === undefined || token.length === 0) throw new Error("Discord bot token is not configured.");
   const { api } = configuredBase(environment);
   const headers = new Headers({ Authorization: `Bot ${token}` });
   if (body !== undefined) headers.set("Content-Type", "application/json");
@@ -232,6 +239,7 @@ const discordApiGet = async <Value>(
   path: string,
   fetcher: typeof fetch,
 ): Promise<Value> => {
+  if (!isDiscordConfigured(environment)) throw new Error("Discord is not configured.");
   const { api } = configuredBase(environment);
   const response = await fetcher(new URL(path.replace(/^\/+/, ""), `${api}/`), {
     headers: { Authorization: authorization },
@@ -292,7 +300,7 @@ export const getDiscordGuildMember = async (
 };
 
 export interface DiscordGuildStateRead {
-  state: Exclude<DiscordServerConnectionState, "not_connected" | "not_available">;
+  state: Exclude<DiscordServerConnectionState, "not_connected">;
   guild: { id: string; name: string } | null;
   roles: DiscordServerRole[];
   botHighestRolePosition: number | null;
@@ -325,8 +333,10 @@ export const readDiscordGuildState = async (
   beforeRequest?: () => void,
 ): Promise<DiscordGuildStateRead> => {
   const fallback: DiscordGuildStateRead = { state: "could_not_check", guild: null, roles: [], botHighestRolePosition: null };
+  if (!isDiscordConfigured(environment)) {
+    return { ...fallback, state: "not_available" };
+  }
   const botToken = environment.DISCORD_BOT_TOKEN;
-  if (botToken === undefined || botToken.length === 0) return fallback;
   try {
     beforeRequest?.();
     const me = await discordApiGet<unknown>(environment, `Bot ${botToken}`, "users/@me", fetcher);

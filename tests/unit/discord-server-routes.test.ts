@@ -126,6 +126,23 @@ afterEach(() => {
 });
 
 describe("Discord server callback", () => {
+  it("does not start a server invite with a partial Discord configuration", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const environment = { ...createEnvironment(database), DISCORD_BOT_TOKEN: undefined } as unknown as Env;
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await protectedServerRoutes().fetch(new Request(
+      `${ORIGIN}/channels/discord-server-unconfigured/discord/server/oauth/start`,
+      { method: "POST" },
+    ), environment);
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({ error: "discord_not_available" });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it("stores the guild from the token response and ignores appended guild_id and permissions", async () => {
     const database = new TestD1Database();
     databases.push(database);
@@ -318,11 +335,14 @@ describe("Discord server callback", () => {
     const database = new TestD1Database();
     databases.push(database);
     const environment = { ...createEnvironment(database), ...overrides } as Env;
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
 
     const response = await discordServerRoutes.fetch(new Request(`${ORIGIN}/server`), environment);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ configured: false, state: "not_available" });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it("requires the panel Origin before disconnecting and deletes the connection and mapping", async () => {

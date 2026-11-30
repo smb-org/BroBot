@@ -123,7 +123,7 @@ immer einen Zugang zu einem gespeicherten Overlay.
 | `TIMEZONE` | IANA-Zeitzone für die Laufzeit; Kanalvorlagen verwenden stattdessen die Zeitzone aus den Kanal-Einstellungen |
 | `TWITCH_BOT_LOGIN` | Öffentlicher Twitch-Login des einzigen Bot-Accounts; der Bot-Callback akzeptiert keine andere Identität |
 
-**Secrets** (nur als Namen unter `secrets.required` in `wrangler.jsonc`; produktive Werte liegen als Secret-Bindings in Cloudflare, lokal kommen sie aus `.dev.vars`):
+**Secrets** (erforderliche Namen stehen unter `secrets.required` in `wrangler.jsonc`; produktive Werte liegen als Secret-Bindings in Cloudflare, lokal kommen sie aus `.dev.vars`):
 
 | Name | Bedeutung | Format |
 |---|---|---|
@@ -136,13 +136,18 @@ immer einen Zugang zu einem gespeicherten Overlay.
 | `OVERLAY_TOKEN_PEPPER` | Pepper für die Hashes widerrufbarer Overlay-Tokens | 32 Byte base64url |
 | `SPOTIFY_CLIENT_ID` | Client-ID der zentralen Spotify-Development-App | Zeichenkette aus der Spotify Developer Console |
 | `SPOTIFY_CLIENT_SECRET` | Client-Secret derselben Spotify-App für den Authorization-Code-Austausch | vertrauliche Zeichenkette aus der Spotify Developer Console |
-| `DISCORD_CLIENT_ID` | Client-ID der zentralen Discord-App für Konto-Verknüpfung und Server-Invite (`/auth/discord/callback` und `/auth/discord/server/callback`) | Zeichenkette aus dem Discord Developer Portal |
-| `DISCORD_CLIENT_SECRET` | Client-Secret derselben Discord-App für beide Authorization-Code-Austausche | vertrauliche Zeichenkette aus dem Discord Developer Portal |
-| `DISCORD_BOT_TOKEN` | Bot-Token zum Lesen der verbundenen Server und Rollen | vertraulicher Bot-Token aus dem Discord Developer Portal |
+| `DISCORD_CLIENT_ID` (optional) | Client-ID der zentralen Discord-App für Konto-Verknüpfung und Server-Invite (`/auth/discord/callback` und `/auth/discord/server/callback`) | Zeichenkette aus dem Discord Developer Portal |
+| `DISCORD_CLIENT_SECRET` (optional) | Client-Secret derselben Discord-App für beide Authorization-Code-Austausche | vertrauliche Zeichenkette aus dem Discord Developer Portal |
+| `DISCORD_BOT_TOKEN` (optional) | Bot-Token zum Lesen der verbundenen Server und Rollen | vertraulicher Bot-Token aus dem Discord Developer Portal |
+
+Die drei Discord-Secrets sind nur erforderlich, wenn Discord verwendet wird. Fehlt
+eines davon, meldet das Discord-Modul „nicht eingerichtet“; `/healthz` bleibt
+grün. Teilweise gesetzte Werte schalten Discord nicht frei.
 
 Für lokale Läufe stehen die Namen mit nicht funktionsfähigen Werten in
 `.dev.vars.example`; lokal werden sie in `.dev.vars` gesetzt. Für Staging und
-Produktion fragt Wrangler die Werte interaktiv ab:
+Produktion fragt Wrangler die Pflicht-Secrets interaktiv ab. Die Discord-Befehle
+gelten nur für Umgebungen, in denen Discord verwendet wird:
 
 ```bash
 pnpm exec wrangler secret put SPOTIFY_CLIENT_ID --env staging
@@ -157,8 +162,9 @@ pnpm exec wrangler secret put DISCORD_CLIENT_SECRET --env production
 pnpm exec wrangler secret put DISCORD_BOT_TOKEN --env production
 ```
 
-`DISCORD_BOT_TOKEN` bleibt als Worker-Secret hinterlegt und wird ausschließlich
-für Discord-Server- und Rollenabfragen verwendet. Spotify-Streamer-Access- und
+Wenn Discord verwendet wird, bleibt `DISCORD_BOT_TOKEN` als Worker-Secret
+hinterlegt und wird ausschließlich für Discord-Server- und Rollenabfragen
+verwendet. Spotify-Streamer-Access- und
 Refresh-Tokens liegen je Kanal im verschlüsselten Modul-Secret `song_requests`;
 sie gehören nicht in die Wrangler-Konfiguration. Die Erneuerung erfolgt nur im
 ChannelObject; Worker-Routen lesen den Access-Token über dessen RPC.
@@ -223,7 +229,7 @@ Betreiberbestand verschwinden.
 Die Anwendungs-Secrets werden je Umgebung einmalig beziehungsweise bei
 einer Rotation direkt in Cloudflare gepflegt. `wrangler secret put` fragt den
 Wert interaktiv ab; Secret-Werte nicht in Befehlszeilen, Shell-Historien oder
-Logs schreiben:
+Logs schreiben. Die folgende Schleife setzt die Pflicht-Secrets:
 
 ```bash
 for environment in staging production; do
@@ -236,10 +242,18 @@ for environment in staging production; do
     TOKEN_ENCRYPTION_KEYS \
     OVERLAY_TOKEN_PEPPER \
     SPOTIFY_CLIENT_ID \
-    SPOTIFY_CLIENT_SECRET \
-    DISCORD_CLIENT_ID \
-    DISCORD_CLIENT_SECRET \
-    DISCORD_BOT_TOKEN; do
+    SPOTIFY_CLIENT_SECRET; do
+    pnpm exec wrangler secret put "$name" --env "$environment"
+  done
+done
+```
+
+Nur wenn Discord in der Umgebung verwendet wird, zusätzlich alle drei
+Discord-Secrets setzen:
+
+```bash
+for environment in staging production; do
+  for name in DISCORD_CLIENT_ID DISCORD_CLIENT_SECRET DISCORD_BOT_TOKEN; do
     pnpm exec wrangler secret put "$name" --env "$environment"
   done
 done
@@ -286,7 +300,7 @@ Freigabe.
 | `ASSETS` | statische Dashboard- und Overlay-Dateien aus `dist/client` |
 | `CF_VERSION_METADATA` | Versionsmetadaten des Deployments |
 
-`/healthz` prüft die sieben Secret-Namen aus der im Worker hinterlegten Liste
+`/healthz` prüft die erforderlichen Secret-Namen aus der im Worker hinterlegten Liste
 (`REQUIRED_SECRET_NAMES`), die Ressourcen-Bindings `DB`, `CHANNEL`, `ASSETS` und
 `CF_VERSION_METADATA`, `PUBLIC_ORIGIN` als absolute Origin sowie die jüngste
 D1-Migration samt ihrem Schema-Sentinel. Bei Fehlern meldet die Antwort nur
@@ -295,6 +309,8 @@ Prüfung liest das Schema mit einem einzelnen Metadaten-Read und schreibt nichts
 `pnpm run config:verify` stellt sicher, dass die Secret-Liste im Worker,
 `secrets.required` in `wrangler.jsonc` (alle Umgebungen) und das Verify-Script
 selbst übereinstimmen; weichen sie voneinander ab, schlägt die Prüfung fehl.
+Optionale Discord-Secrets werden vom Health-Check nur dann geprüft, wenn sie
+gesetzt sind; Platzhalterwerte bleiben ein Konfigurationsfehler.
 
 ## Lokale Entwicklung
 
@@ -410,8 +426,9 @@ pnpm run deploy:production:local-with-secrets
 
 Diese beiden Skripte prüfen vor dem Deploy Umgebung, Worker-Namen, `APP_ENV`,
 Secret-Namen, die absolute Origin und Platzhalter und übergeben ausnahmsweise mit
-`--secrets-file` alle sieben Werte. Die `.env`-Dateien bleiben außerhalb des
-Repositories. Die CI-Skripte heißen ausdrücklich
+`--secrets-file` alle erforderlichen Werte sowie gesetzte optionale Discord-Werte.
+Die `.env`-Dateien bleiben außerhalb des Repositories. Die CI-Skripte heißen
+ausdrücklich
 `deploy:staging:ci-code-only` und `deploy:production:ci-code-only`; sie
 verwenden keine Secret-Datei. Beide Wege verwenden die vollständige Wrangler-
 Umgebung; `env.*` erbt Bindings nicht automatisch.

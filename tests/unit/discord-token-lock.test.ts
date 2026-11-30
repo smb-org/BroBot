@@ -14,6 +14,8 @@ const databases: TestD1Database[] = [];
 const environment = {
   APP_ENV: "local" as const,
   DISCORD_API_BASE: "http://discord.example/api/v10",
+  DISCORD_CLIENT_ID: "fictional-discord-client",
+  DISCORD_CLIENT_SECRET: "fictional-discord-secret",
   DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
 };
 
