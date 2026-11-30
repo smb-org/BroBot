@@ -61,6 +61,7 @@ type RequestBody = Record<string, unknown>;
 const channel = (context: RouteContext): string => context.req.param("channelId") ?? "";
 const isManager = (context: RouteContext): boolean => canManage(context.get("channelRole"));
 const managerDenied = (context: RouteContext): Response => context.json({ error: "discord_manager_required" }, 403);
+const discordUnavailable = (context: RouteContext): Response => context.json({ error: "discord_not_available" }, 503);
 const bodyFrom = async (request: Request): Promise<RequestBody | null> => {
   try {
     const value: unknown = await request.json();
@@ -173,8 +174,8 @@ discordServerRoutes.get("/server", async (context) => {
 
 discordServerRoutes.post("/server/oauth/start", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return discordUnavailable(context);
   if (!isManager(context)) return managerDenied(context);
-  if (!isDiscordConfigured(context.env)) return context.json({ error: "discord_not_available" }, 503);
   const begin = context.get("beginDiscordServerOAuth");
   if (begin === undefined) return context.json({ error: "discord_oauth_unavailable" }, 503);
   try {
@@ -188,6 +189,7 @@ discordServerRoutes.post("/server/oauth/start", async (context) => {
 
 discordServerRoutes.post("/server/mappings", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return discordUnavailable(context);
   if (!isManager(context)) return managerDenied(context);
   const parsed = parseMappings(await bodyFrom(context.req.raw));
   if (parsed === null) return context.json({ error: "discord_mapping_invalid" }, 400);
@@ -220,7 +222,6 @@ discordServerRoutes.post("/server/mappings", async (context) => {
         if (locks.serverLocked || locks.mappingLocked || locks.globalTokenLocked) {
           currentRoles = await object.readDiscordCachedRoles();
         } else {
-          if (!isDiscordConfigured(context.env)) return context.json({ error: "discord_not_available" }, 503);
           let current;
           try {
             current = await readDiscordGuildState(context.env, guildId, authoritativePrevious);
@@ -286,6 +287,7 @@ discordServerRoutes.post("/server/mappings", async (context) => {
 
 discordServerRoutes.post("/server/mappings/preview", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return discordUnavailable(context);
   if (!isManager(context)) return managerDenied(context);
   const parsed = parseMappings(await bodyFrom(context.req.raw));
   if (parsed === null) return context.json({ error: "discord_mapping_invalid" }, 400);
@@ -299,6 +301,7 @@ discordServerRoutes.post("/server/mappings/preview", async (context) => {
 
 discordServerRoutes.post("/server/disconnect", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return discordUnavailable(context);
   const requestOrigin = context.req.header("Origin");
   // The panel guard already verifies the CSRF token for every mutation; the Origin check is the extra layer here.
   if (requestOrigin === undefined || requestOrigin !== new URL(context.env.PUBLIC_ORIGIN).origin) {

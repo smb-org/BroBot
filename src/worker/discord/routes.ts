@@ -126,6 +126,10 @@ discordRouter.get("/auth/discord", async (context) => {
 
 discordRouter.get("/auth/discord/callback", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) {
+    context.header("Set-Cookie", clearDiscordOAuthStateCookie());
+    return context.redirect(pageLocation(context.env, "unavailable"), 302);
+  }
   const clearStateCookie = (): void => {
     context.header("Set-Cookie", clearDiscordOAuthStateCookie(), { append: true });
   };
@@ -150,8 +154,6 @@ discordRouter.get("/auth/discord/callback", async (context) => {
   if (context.req.query("error") !== undefined) return context.redirect(pageLocation(context.env, "error"), 302);
   const code = context.req.query("code");
   if (code === undefined || code.length === 0) return context.json({ error: "discord_oauth_code_missing" }, 400);
-  if (!isDiscordConfigured(context.env)) return context.redirect(pageLocation(context.env, "unavailable"), 302);
-
   try {
     const redirectUri = new URL("/auth/discord/callback", context.env.PUBLIC_ORIGIN).toString();
     const token = await exchangeDiscordCode(context.env, redirectUri, code);
@@ -194,12 +196,19 @@ discordRouter.get("/auth/discord/server/callback", async (context) => {
   const serializedState = context.req.query("state");
   const now = nowIso();
   const cookieNonce = readCookieValue(context.req.raw.headers.get("Cookie"), DISCORD_SERVER_OAUTH_STATE_COOKIE);
-  if (serializedState === undefined) {
-    clearStateCookie();
-    return context.json({ error: "discord_server_oauth_state_missing" }, 400);
-  }
-  const state = await verifyDiscordServerOAuthState(serializedState, cookieNonce, context.env.SESSION_COOKIE_KEYS, now);
+  const state = serializedState === undefined ? null : await verifyDiscordServerOAuthState(
+    serializedState,
+    cookieNonce,
+    context.env.SESSION_COOKIE_KEYS,
+    now,
+  );
   clearStateCookie();
+  if (!isDiscordConfigured(context.env)) {
+    return context.redirect(state === null
+      ? pageLocation(context.env, "unavailable")
+      : serverDashboardLocation(context.env, state.channelId, "unavailable"), 302);
+  }
+  if (serializedState === undefined) return context.json({ error: "discord_server_oauth_state_missing" }, 400);
   if (state === null) return context.json({ error: "discord_server_oauth_state_invalid" }, 400);
   const transaction = await consumeDiscordServerOAuthTransaction(context.env.DB, state, now);
   if (transaction === null) return context.json({ error: "discord_server_oauth_transaction_invalid" }, 400);
@@ -217,10 +226,6 @@ discordRouter.get("/auth/discord/server/callback", async (context) => {
   if (member === null || !canManage(member.role)) {
     return context.json({ error: "discord_server_oauth_channel_access_denied" }, 403);
   }
-  if (!isDiscordConfigured(context.env)) {
-    return context.redirect(serverDashboardLocation(context.env, transaction.channelId, "unavailable"), 302);
-  }
-
   try {
     const redirectUri = new URL("/auth/discord/server/callback", context.env.PUBLIC_ORIGIN).toString();
     const token = await exchangeDiscordServerCode(context.env, redirectUri, code);
@@ -310,6 +315,7 @@ discordRouter.get("/api/discord/link", async (context) => {
 
 discordRouter.post("/api/discord/unlink", async (context) => {
   withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return context.json({ error: "discord_not_available" }, 503);
   const origin = context.req.header("Origin");
   if (origin === undefined || origin !== new URL(context.env.PUBLIC_ORIGIN).origin) {
     return context.json({ error: "discord_origin_invalid" }, 403);

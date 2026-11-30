@@ -199,6 +199,35 @@ describe("Discord server callback", () => {
     await expect(getDiscordRoleMappings(environment.DB, channelId)).resolves.toEqual({ vip: null, moderator: null });
   });
 
+  it("does not consume a server OAuth transaction after Discord secrets are removed", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const channelId = "discord-server-unconfigured-callback";
+    const memberId = "discord-server-unconfigured-callback-member";
+    await insertChannel(database, channelId);
+    await insertMember(database, channelId, memberId, "manager");
+    const sessionCookie = await memberSession(database, memberId);
+    const environment = createEnvironment(database);
+    const started = await startServerOAuth(environment, channelId, memberId);
+    const unconfigured = {
+      ...environment,
+      DISCORD_CLIENT_ID: undefined,
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    } as unknown as Env;
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+
+    const response = await callback(unconfigured, started.state, started.stateNonce, sessionCookie);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${ORIGIN}/channels/${channelId}/modules/discord?discord=unavailable`);
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(database.prepare("SELECT used_at FROM discord_server_oauth_transactions").first())
+      .resolves.toEqual({ used_at: null });
+    await expect(getDiscordServerConnection(environment.DB, channelId)).resolves.toBeNull();
+  });
+
   it("rejects a second channel claiming the same guild without changing the first connection", async () => {
     const database = new TestD1Database();
     databases.push(database);
@@ -379,6 +408,70 @@ describe("Discord server callback", () => {
     await expect(getDiscordServerConnection(environment.DB, channelId)).resolves.toBeNull();
     const mappings = await database.prepare("SELECT count(*) AS count FROM discord_role_mappings WHERE channel_id = ?").bind(channelId).first<{ count: number }>();
     expect(mappings?.count).toBe(0);
+  });
+
+  it("keeps mappings and reconciliation state unchanged when Discord is not configured", async () => {
+    const database = new TestD1Database();
+    databases.push(database);
+    const channelId = "discord-server-unconfigured-mutations";
+    const memberId = "discord-server-unconfigured-manager";
+    const connectedAt = "2026-11-26T10:00:00.000Z";
+    await insertChannel(database, channelId);
+    await insertMember(database, channelId, memberId, "manager");
+    await insertLoginIdentityAndSession(database, memberId);
+    await database.prepare(
+      "INSERT INTO discord_guilds (channel_id, guild_id, connected_at, connected_by) VALUES (?, ?, ?, ?)",
+    ).bind(channelId, GUILD_ID, connectedAt, memberId).run();
+    await database.prepare(
+      "INSERT INTO discord_role_mappings (channel_id, rank_type, role_id, updated_at) VALUES (?, 'vip', ?, ?)",
+    ).bind(channelId, "990000000000000102", connectedAt).run();
+    const beginDiscordReconcileMutation = vi.fn(() => Promise.resolve("fictional-mutation-token"));
+    const beginDiscordDisconnect = vi.fn(() => Promise.resolve({ deferred: false, remaining: 0 }));
+    const discordMappingsChanged = vi.fn().mockResolvedValue(undefined);
+    const previewDiscordMappings = vi.fn().mockResolvedValue({ gain: { count: 0, roleName: "" }, lose: [] });
+    const environment = {
+      ...createEnvironment(database, {
+        beginDiscordReconcileMutation,
+        beginDiscordDisconnect,
+        discordMappingsChanged,
+        previewDiscordMappings,
+      }),
+      DISCORD_CLIENT_ID: undefined,
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    } as unknown as Env;
+    const routes = protectedServerRoutes(memberId);
+    const request = (path: string, body: unknown, origin?: string) => routes.fetch(new Request(
+      `${ORIGIN}/channels/${channelId}/discord/server/${path}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(origin === undefined ? {} : { Origin: origin }),
+        },
+        body: JSON.stringify(body),
+      },
+    ), environment);
+
+    const saved = await request("mappings", { guildId: GUILD_ID, vip: null, moderator: null });
+    expect(saved.status).toBe(503);
+    await expect(saved.json()).resolves.toEqual({ error: "discord_not_available" });
+    const preview = await request("mappings/preview", { guildId: GUILD_ID, vip: null, moderator: null });
+    expect(preview.status).toBe(503);
+    await expect(preview.json()).resolves.toEqual({ error: "discord_not_available" });
+    const disconnected = await request("disconnect", { guildId: GUILD_ID, connectedAt }, ORIGIN);
+    expect(disconnected.status).toBe(503);
+    await expect(disconnected.json()).resolves.toEqual({ error: "discord_not_available" });
+
+    await expect(getDiscordRoleMappings(environment.DB, channelId)).resolves.toEqual({
+      vip: "990000000000000102",
+      moderator: null,
+    });
+    await expect(getDiscordServerConnection(environment.DB, channelId)).resolves.toMatchObject({ guildId: GUILD_ID });
+    expect(beginDiscordReconcileMutation).not.toHaveBeenCalled();
+    expect(beginDiscordDisconnect).not.toHaveBeenCalled();
+    expect(discordMappingsChanged).not.toHaveBeenCalled();
+    expect(previewDiscordMappings).not.toHaveBeenCalled();
   });
 
   it("rejects mappings fetched before the same guild reconnects during the fetch", async () => {
