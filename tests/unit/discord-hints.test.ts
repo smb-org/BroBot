@@ -23,7 +23,13 @@ describe("Discord link chat hint", () => {
     vi.unstubAllGlobals();
   });
 
-  const makeContext = async (sentResults: boolean[], linked = false) => {
+  const CONFIGURED = {
+    DISCORD_CLIENT_ID: "fictional-client-id",
+    DISCORD_CLIENT_SECRET: "fictional-client-secret",
+    DISCORD_BOT_TOKEN: "fictional-bot-token",
+  };
+
+  const makeContext = async (sentResults: boolean[], linked = false, secrets: Partial<typeof CONFIGURED> = CONFIGURED) => {
     const DB = new TestD1Database();
     databases.push(DB);
     await insertChannel(DB, CHANNEL_ID, "Fictional Harbor");
@@ -49,6 +55,7 @@ describe("Discord link chat hint", () => {
     };
     const environment = {
       PUBLIC_ORIGIN: "https://brobot.example",
+      ...secrets,
       CHANNEL: {
         idFromName: (channelId: string) => channelId,
         get: () => object,
@@ -87,6 +94,17 @@ describe("Discord link chat hint", () => {
     expect(context.sendChat).toHaveBeenCalledTimes(1);
     expect(context.sendChat.mock.calls[0]?.[0]).toContain("https://brobot.example/discord/link");
     expect(context.record).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends no hint and touches no state while Discord is unconfigured", async () => {
+    for (const secrets of [{}, { DISCORD_CLIENT_ID: "fictional-client-id" }, { ...CONFIGURED, DISCORD_BOT_TOKEN: "" }]) {
+      const context = await makeContext([true], false, secrets);
+      await context.run("channel.vip.add");
+      await context.run("channel.moderator.add");
+      expect(context.sendChat).not.toHaveBeenCalled();
+      expect(context.eligible).not.toHaveBeenCalled();
+      expect(context.record).not.toHaveBeenCalled();
+    }
   });
 
   it("retries rate-limited hints and ignores snapshots, removals, linked viewers, and the off switch", async () => {
