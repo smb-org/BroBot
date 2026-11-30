@@ -429,13 +429,29 @@ describe("Discord server callback", () => {
     const beginDiscordDisconnect = vi.fn(() => Promise.resolve({ deferred: false, remaining: 0 }));
     const discordMappingsChanged = vi.fn().mockResolvedValue(undefined);
     const previewDiscordMappings = vi.fn().mockResolvedValue({ gain: { count: 0, roleName: "" }, lose: [] });
+    const discordChannelState = vi.fn(() => Promise.resolve({
+      teardown: false, disconnecting: false, teardownRemaining: 0, ledgerCount: 0,
+      locked: false, serverLocked: false, mappingLocked: false, globalTokenLocked: false,
+    }));
+    const discordStorageReads: string[] = [];
+    const trackedDatabase = {
+      prepare: (sql: string) => {
+        if (/^\s*SELECT\b/iu.test(sql) && /\b(?:discord_guilds|discord_role_mappings)\b/iu.test(sql)) {
+          discordStorageReads.push(sql);
+        }
+        return database.prepare(sql);
+      },
+      batch: database.batch.bind(database),
+    } as unknown as D1Database;
     const environment = {
       ...createEnvironment(database, {
         beginDiscordReconcileMutation,
         beginDiscordDisconnect,
         discordMappingsChanged,
         previewDiscordMappings,
+        discordChannelState,
       }),
+      DB: trackedDatabase,
       DISCORD_CLIENT_ID: undefined,
       DISCORD_CLIENT_SECRET: undefined,
       DISCORD_BOT_TOKEN: undefined,
@@ -463,13 +479,15 @@ describe("Discord server callback", () => {
     expect(disconnected.status).toBe(503);
     await expect(disconnected.json()).resolves.toEqual({ error: "discord_not_available" });
 
+    expect(discordStorageReads).toEqual([]);
+    expect(discordChannelState).not.toHaveBeenCalled();
+    expect(beginDiscordReconcileMutation).not.toHaveBeenCalled();
+    expect(beginDiscordDisconnect).not.toHaveBeenCalled();
     await expect(getDiscordRoleMappings(environment.DB, channelId)).resolves.toEqual({
       vip: "990000000000000102",
       moderator: null,
     });
     await expect(getDiscordServerConnection(environment.DB, channelId)).resolves.toMatchObject({ guildId: GUILD_ID });
-    expect(beginDiscordReconcileMutation).not.toHaveBeenCalled();
-    expect(beginDiscordDisconnect).not.toHaveBeenCalled();
     expect(discordMappingsChanged).not.toHaveBeenCalled();
     expect(previewDiscordMappings).not.toHaveBeenCalled();
   });

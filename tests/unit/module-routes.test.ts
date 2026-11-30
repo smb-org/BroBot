@@ -136,6 +136,19 @@ const scopedTestModule: BotModule<typeof dependencyTestSchema> = {
   defaultSettings: {},
   broadcasterScopes: ["channel:manage:polls"],
 };
+const discordTestSchema = z.object({ chatHintEnabled: z.boolean() });
+const discordTrackedGrantState = { count: 0 };
+const discordBeforeDisable = vi.fn(() => {
+  discordTrackedGrantState.count = 0;
+  return Promise.resolve({ deferred: true, remaining: 3 });
+});
+const discordTestModule: BotModule<typeof discordTestSchema> = {
+  id: "discord",
+  navigationCategory: "admin",
+  settingsSchema: discordTestSchema,
+  defaultSettings: { chatHintEnabled: true },
+  beforeDisable: discordBeforeDisable,
+};
 
 const addDependencyTestModules = (): void => {
   registeredModules.push(dependencyPointsModule, dependentGameTestModule);
@@ -283,6 +296,8 @@ describe("Module management in the panel", () => {
     prepareEnableCommand = false;
     enableHookCallCount = 0;
     activationResultForTest = undefined;
+    discordBeforeDisable.mockClear();
+    discordTrackedGrantState.count = 3;
     registeredModules.splice(baseModules.length);
   });
 
@@ -339,6 +354,156 @@ describe("Module management in the panel", () => {
     expect(read.status).toBe(200);
     expect(denied.status).toBe(403);
     expect(saved.status).toBe(200);
+  });
+
+  it("rejects Discord module settings and activation before reading or changing Discord state when unconfigured", async () => {
+    registeredModules.push(discordTestModule);
+    const channelIds = ["discord-settings", "discord-disable", "discord-enable"];
+    await insertLoginIdentityAndSession(database, "user-discord-manager");
+    for (const channelId of channelIds) {
+      await insertChannel(database, channelId);
+      await insertMember(database, channelId, "user-discord-manager", "manager");
+    }
+    await database.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', ?, ?, 1)",
+    ).bind("discord-settings", 1, JSON.stringify({ chatHintEnabled: true })).run();
+    await database.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', ?, ?, 1)",
+    ).bind("discord-disable", 1, JSON.stringify({ chatHintEnabled: true })).run();
+    await database.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', ?, ?, 1)",
+    ).bind("discord-enable", 0, JSON.stringify({ chatHintEnabled: true })).run();
+
+    const discordStateSql: string[] = [];
+    const trackedDatabase = {
+      prepare: (sql: string) => {
+        if (/\b(?:channel_modules|discord_guilds|discord_role_mappings)\b/iu.test(sql)) discordStateSql.push(sql);
+        return database.prepare(sql);
+      },
+      batch: database.batch.bind(database),
+    } as unknown as D1Database;
+    const discordChannelState = vi.fn(() => Promise.resolve({ teardown: false, disconnecting: false }));
+    const beginDiscordReconcileMutation = vi.fn(() => Promise.resolve("fictional-mutation-token"));
+    const endDiscordReconcileMutation = vi.fn(() => Promise.resolve(undefined));
+    const channelObject = { discordChannelState, beginDiscordReconcileMutation, endDiscordReconcileMutation };
+    const channelGet = vi.fn(() => channelObject);
+    environment = {
+      ...environment,
+      DB: trackedDatabase,
+      CHANNEL: { idFromName: (channelId: string) => channelId, get: channelGet },
+      DISCORD_CLIENT_ID: undefined,
+      DISCORD_CLIENT_SECRET: undefined,
+      DISCORD_BOT_TOKEN: undefined,
+    } as unknown as Env;
+
+    const saved = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-settings/modules/discord/settings", "PATCH", {
+      revision: 1,
+      settings: { chatHintEnabled: false },
+    }), environment);
+    const disabled = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-disable/modules/discord", "PATCH", {
+      enabled: false,
+      expectedRevision: 1,
+    }), environment);
+    const enabled = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-enable/modules/discord", "PATCH", {
+      enabled: true,
+      expectedRevision: 1,
+    }), environment);
+
+    for (const response of [saved, disabled, enabled]) {
+      expect(response.status).toBe(503);
+      await expect(response.json()).resolves.toEqual({ error: "discord_not_available" });
+    }
+    expect(discordStateSql).toEqual([]);
+    expect(channelGet).not.toHaveBeenCalled();
+    expect(discordChannelState).not.toHaveBeenCalled();
+    expect(beginDiscordReconcileMutation).not.toHaveBeenCalled();
+    expect(endDiscordReconcileMutation).not.toHaveBeenCalled();
+    expect(discordBeforeDisable).not.toHaveBeenCalled();
+    expect(discordTrackedGrantState.count).toBe(3);
+    await expect(database.prepare(
+      "SELECT enabled, settings, revision FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind("discord-settings").first()).resolves.toEqual({
+      enabled: 1,
+      settings: JSON.stringify({ chatHintEnabled: true }),
+      revision: 1,
+    });
+    await expect(database.prepare(
+      "SELECT enabled, settings, revision FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind("discord-disable").first()).resolves.toEqual({
+      enabled: 1,
+      settings: JSON.stringify({ chatHintEnabled: true }),
+      revision: 1,
+    });
+    await expect(database.prepare(
+      "SELECT enabled, settings, revision FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind("discord-enable").first()).resolves.toEqual({
+      enabled: 0,
+      settings: JSON.stringify({ chatHintEnabled: true }),
+      revision: 1,
+    });
+  });
+
+  it("keeps configured Discord settings barriers and deferred disable behavior", async () => {
+    registeredModules.push(discordTestModule);
+    await insertChannel(database, "discord-configured");
+    await insertLoginIdentityAndSession(database, "user-discord-manager");
+    await insertMember(database, "discord-configured", "user-discord-manager", "manager");
+    await insertChannel(database, "discord-configured-enable");
+    await insertMember(database, "discord-configured-enable", "user-discord-manager", "manager");
+    await database.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', 1, ?, 1)",
+    ).bind("discord-configured", JSON.stringify({ chatHintEnabled: true })).run();
+    await database.prepare(
+      "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', 0, ?, 1)",
+    ).bind("discord-configured-enable", JSON.stringify({ chatHintEnabled: true })).run();
+
+    const discordChannelState = vi.fn(() => Promise.resolve({ teardown: false, disconnecting: false }));
+    const beginDiscordReconcileMutation = vi.fn(() => Promise.resolve("fictional-mutation-token"));
+    const endDiscordReconcileMutation = vi.fn(() => Promise.resolve(undefined));
+    const channelObject = {
+      discordChannelState,
+      beginDiscordReconcileMutation,
+      endDiscordReconcileMutation,
+      notifyScheduleInputsChanged: vi.fn(() => Promise.resolve(undefined)),
+      syncChannelJobSchedules: vi.fn(() => Promise.resolve(undefined)),
+      publishChannelJobStatusChanged: vi.fn(() => Promise.resolve(undefined)),
+    };
+    environment = {
+      ...environment,
+      CHANNEL: { idFromName: (channelId: string) => channelId, get: () => channelObject },
+      DISCORD_CLIENT_ID: "fictional-discord-client",
+      DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+      DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
+    } as unknown as Env;
+
+    const saved = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-configured/modules/discord/settings", "PATCH", {
+      revision: 1,
+      settings: { chatHintEnabled: false },
+    }), environment);
+    expect(saved.status).toBe(200);
+    await expect(saved.json()).resolves.toMatchObject({ settings: { chatHintEnabled: false }, revision: 2 });
+    expect(discordChannelState).toHaveBeenCalledOnce();
+    expect(beginDiscordReconcileMutation).toHaveBeenCalledOnce();
+    expect(endDiscordReconcileMutation).toHaveBeenCalledOnce();
+
+    discordTrackedGrantState.count = 3;
+    const disabled = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-configured/modules/discord", "PATCH", {
+      enabled: false,
+      expectedRevision: 2,
+    }), environment);
+    expect(disabled.status).toBe(202);
+    await expect(disabled.json()).resolves.toEqual({ enabled: true, teardown: true, remaining: 3 });
+    expect(discordBeforeDisable).toHaveBeenCalledOnce();
+    expect(discordTrackedGrantState.count).toBe(0);
+
+    const enabled = await panelRouter.fetch(await requestFor("user-discord-manager", "/api/channels/discord-configured-enable/modules/discord", "PATCH", {
+      enabled: true,
+      expectedRevision: 1,
+    }), environment);
+    expect(enabled.status).toBe(200);
+    await expect(database.prepare(
+      "SELECT enabled FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind("discord-configured-enable").first()).resolves.toEqual({ enabled: 1 });
   });
 
   it("keeps the legacy slot pair payout when reading and saving another setting", async () => {
