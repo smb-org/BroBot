@@ -140,6 +140,25 @@ describe("Discord server panel", () => {
     expect(hint).toBeChecked();
   });
 
+  it("shows the selected role mention at the start of the announcement preview", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: null });
+      if (url.pathname.endsWith("/server")) return json(server());
+      if (url.pathname.endsWith("/settings")) return json({ settings: {
+        chatHintEnabled: true,
+        announcementEnabled: true,
+        announcementChannelId: "990000000000000151",
+        announcementPingRoleId: "990000000000000102",
+        announcementText: "{discord.channel_name}",
+      }, revision: 1 });
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    }));
+    renderPanel();
+
+    expect(await screen.findByText("@Harbor VIP Lantern Harbor")).toBeInTheDocument();
+  });
+
   it("shows terminal Discord announcement failures in the announcement status slot", async () => {
     vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
       const url = new URL(requestHref(input), window.location.origin);
@@ -153,6 +172,21 @@ describe("Discord server panel", () => {
     renderPanel();
 
     expect(await screen.findByText("BroBot cannot send messages in this text channel.")).toBeInTheDocument();
+  });
+
+  it("shows uncertain Discord delivery as a terminal status", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: {
+        lastAnnouncement: null,
+        latest: { status: "uncertain", reason: "delivery_unknown", updatedAt: "2026-12-06T09:00:00.000Z" },
+      } });
+      if (url.pathname.endsWith("/settings")) return json({ settings: { chatHintEnabled: true }, revision: 1 });
+      return json(server());
+    }));
+    renderPanel();
+
+    expect(await screen.findByText("Delivery status is uncertain. Check the channel before trying again.")).toBeInTheDocument();
   });
 
   it("reloads the fixed status slot after a stale disconnect confirmation", async () => {

@@ -918,6 +918,9 @@ export interface ModuleAlarmContext {
   /** Replayable audit writes, scoped by the host to this alarm's channel and module. */
   writeModuleAudit?: WriteModuleAudit;
   DB: D1Database;
+  /** Fences Discord sends against concurrent settings saves and server disconnects. */
+  beginDiscordReconcileMutation: () => Promise<string | null>;
+  endDiscordReconcileMutation: (token: string) => Promise<void>;
   /** Sends a shoutout through the host-authenticated Helix integration. */
   sendShoutout?: (
     targetChannelId: string,

@@ -56,7 +56,7 @@ export type DiscordSettings = z.output<typeof discordSettingsSchema>;
 export interface DiscordAnnouncementStatus {
   lastAnnouncement: { streamId: string | null; postedAt: string } | null;
   latest: {
-    status: "sending" | "retrying" | "sent" | "failed" | "skipped";
+    status: "sending" | "retrying" | "sent" | "failed" | "skipped" | "uncertain";
     reason?: string;
     updatedAt: string;
     retryAt?: string;

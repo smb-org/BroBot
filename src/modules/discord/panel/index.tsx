@@ -361,7 +361,10 @@ function DiscordAnnouncementSettings({
   const [saveError, setSaveError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const connected = server.connection !== null && server.state !== "bot_removed";
-  const disabled = !canManage || pending || saving || server.teardown || server.disconnecting || !connected || settingsQuery.data === undefined;
+  const savingBlocked = !canManage || pending || saving || server.teardown || server.disconnecting || settingsQuery.data === undefined;
+  const controlsDisabled = savingBlocked || !connected;
+  const toggleDisabled = savingBlocked || (!connected && !draft.value.announcementEnabled);
+  const saveDisabled = savingBlocked || (!connected && draft.value.announcementEnabled);
   const variables = panelTemplateOptions("event", DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS.announcementText, [], activeLanguage);
   const previewValues: Readonly<Record<string, string>> = {
     title: text.announcementPreviewTitle,
@@ -386,7 +389,7 @@ function DiscordAnnouncementSettings({
       setSaveError(text.announcementChannelRequired);
       return text.announcementChannelRequired;
     }
-    if (disabled) return text.announcementSaveError;
+    if (savingBlocked || (!connected && parsed.data.announcementEnabled)) return text.announcementSaveError;
     const submitted = {
       ...currentSettings,
       announcementEnabled: parsed.data.announcementEnabled,
@@ -442,6 +445,7 @@ function DiscordAnnouncementSettings({
   if (draft.value.announcementPingRoleId !== null && !server.roles.some(({ id }) => id === draft.value.announcementPingRoleId)) {
     roleOptions.push({ value: draft.value.announcementPingRoleId, label: `${text.deletedRole} (${draft.value.announcementPingRoleId})` });
   }
+  const selectedPingRoleName = server.roles.find(({ id }) => id === draft.value.announcementPingRoleId)?.name;
   const statusQuery = useModuleQuery(channelId, "discord", "announcement-status", (signal) => request<{
     status: DiscordServerRead["announcementStatus"];
   }>(channelId, "server/announcement-status", "GET", undefined, signal), {
@@ -449,23 +453,29 @@ function DiscordAnnouncementSettings({
   });
   const announcementStatus = statusQuery.data === undefined ? server.announcementStatus : statusQuery.data.status;
   const latest = announcementStatus?.latest;
-  const statusText = latest?.status === "failed"
-    ? latest.reason === "permissions_missing" ? text.announcementStatusPermissions
-      : latest.reason === "channel_missing" ? text.announcementStatusChannel : text.announcementStatusFailed
-    : latest?.status === "retrying" ? text.announcementStatusRetrying
-      : latest?.status === "sending" ? text.announcementStatusSending
-        : latest?.status === "sent" ? text.announcementStatusSent
-          : latest?.reason === "cooldown" ? text.announcementStatusCooldown : text.announcementStatusIdle;
-  const statusState: "error" | "warn" | "ok" | "off" = latest?.status === "failed" ? "error" : latest?.status === "retrying" ? "warn"
+  const statusText = latest?.status === "uncertain" ? text.announcementStatusUncertain
+    : latest?.status === "failed"
+      ? latest.reason === "permissions_missing" ? text.announcementStatusPermissions
+        : latest.reason === "channel_missing" ? text.announcementStatusChannel
+          : latest.reason === "role_missing" ? text.announcementStatusRole : text.announcementStatusFailed
+      : latest?.status === "retrying" ? text.announcementStatusRetrying
+        : latest?.status === "sending" ? text.announcementStatusSending
+          : latest?.status === "sent" ? text.announcementStatusSent
+            : latest?.reason === "cooldown" ? text.announcementStatusCooldown
+              : latest?.reason === "settings_changed" ? text.announcementStatusSettingsChanged : text.announcementStatusIdle;
+  const statusState: "error" | "warn" | "ok" | "off" = latest?.status === "failed" || latest?.status === "uncertain" ? "error" : latest?.status === "retrying" ? "warn"
     : latest?.status === "sent" ? "ok" : "off";
-  const preview = (template: string): string => template.replace(/\{([^{}]+)\}/gu, (_match, name: string) => previewValues[name] ?? "");
+  const preview = (template: string): string => {
+    const rendered = template.replace(/\{([^{}]+)\}/gu, (_match, name: string) => previewValues[name] ?? "");
+    return selectedPingRoleName === undefined ? rendered : `@${selectedPingRoleName} ${rendered}`;
+  };
 
-  return <Section title={text.announcementSection}>
+  return <Section title={text.announcementSection} className="discord-announcement">
     <SwitchRow
       label={text.announcementEnabled}
       description={text.announcementDescription}
       checked={draft.value.announcementEnabled}
-      disabled={disabled}
+      disabled={toggleDisabled}
       pending={pending || saving}
       onChange={(announcementEnabled) => {
         onUserAction();
@@ -486,7 +496,8 @@ function DiscordAnnouncementSettings({
         }}
         options={channelOptions}
         placeholder={text.selectAnnouncementChannel}
-        disabled={disabled || !server.channelsAvailable}
+        disabled={controlsDisabled || !server.channelsAvailable}
+        compact
         searchable
       />
       <Select
@@ -500,13 +511,14 @@ function DiscordAnnouncementSettings({
         }}
         options={roleOptions}
         placeholder={text.selectRole}
-        disabled={disabled || !server.rolesAvailable}
+        disabled={controlsDisabled || !server.rolesAvailable}
+        compact
         searchable
       />
     </div>
     {!server.channelsAvailable && connected
-      ? <p className="discord-server-panel__warning" role="status">{text.announcementChannelsUnavailable}</p>
-      : <p className="discord-server-panel__warning" aria-hidden="true">{" "}</p>}
+      ? <p className="discord-server-panel__warning discord-announcement__warning" role="status">{text.announcementChannelsUnavailable}</p>
+      : <p className="discord-server-panel__warning discord-announcement__warning" aria-hidden="true">{" "}</p>}
     <TemplateTextField
       label={text.announcementText}
       hint={text.announcementTextHint}
@@ -525,7 +537,7 @@ function DiscordAnnouncementSettings({
       previewEmptyText={text.announcementPreviewEmpty}
       messages={text.announcementTemplateMessages}
       minRows={3}
-      disabled={disabled}
+      disabled={controlsDisabled}
       required={draft.value.announcementEnabled}
     />
     <div className="discord-announcement__status" role="status" aria-live="polite">
@@ -538,7 +550,7 @@ function DiscordAnnouncementSettings({
       pending={pending || saving}
       saved={saved}
       {...(saveError === undefined ? {} : { error: saveError })}
-      saveDisabled={disabled}
+      saveDisabled={saveDisabled}
       saveLabel={text.save}
       discardLabel={text.discard}
       savedLabel={text.announcementSaved}

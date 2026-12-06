@@ -9,6 +9,8 @@ import {
   DiscordRequestError,
   discordApiRequest,
   isDiscordConfigured,
+  listDiscordGuildRoles,
+  listDiscordTextChannels,
 } from "./adapters/discord";
 import { getDiscordServerConnection } from "./repository";
 
@@ -16,6 +18,7 @@ const ANNOUNCEMENT_ALARM_PREFIX = "announcement:";
 const ANNOUNCEMENT_PENDING_PREFIX = "announcement:pending:";
 export const DISCORD_ANNOUNCEMENT_STATUS_KEY = "announcement:status";
 const ANNOUNCEMENT_COOLDOWN_MS = 10 * 60_000;
+const ANNOUNCEMENT_CLAIM_TIMEOUT_MS = 60_000;
 const DISCORD_MESSAGE_MAX_LENGTH = 2_000;
 const DISCORD_RETRY_MAX_MS = 5 * 60_000;
 const DISCORD_RETRY_DELAYS_MS = [30_000, 60_000, 5 * 60_000] as const;
@@ -26,18 +29,23 @@ interface PendingDiscordAnnouncement {
   triggerId: string;
   streamId: string | null;
   login: string;
+  guildId: string;
+  connectedAt: string;
+  announcementChannelId: string;
+  announcementPingRoleId: string | null;
+  announcementText: string;
   retryCount?: number;
 }
 
 interface DiscordAnnouncementState {
   lastAnnouncement: { streamId: string | null; postedAt: string } | null;
   announcedStreams: Record<string, string>;
-  terminalOperations: Record<string, "sent" | "failed" | "skipped">;
+  terminalOperations: Record<string, "sent" | "failed" | "skipped" | "uncertain">;
   latest: {
     operationId: string;
     triggerId: string;
     streamId: string | null;
-    status: "sending" | "retrying" | "sent" | "failed" | "skipped";
+    status: "sending" | "retrying" | "sent" | "failed" | "skipped" | "uncertain";
     updatedAt: string;
     reason?: string;
     retryAt?: string;
@@ -69,7 +77,7 @@ const parseAnnouncementState = (value: unknown): DiscordAnnouncementState => {
   if (record === null) return emptyState();
   const last = recordOf(record.lastAnnouncement);
   const latest = recordOf(record.latest);
-  const validStatuses = new Set(["sending", "retrying", "sent", "failed", "skipped"]);
+  const validStatuses = new Set(["sending", "retrying", "sent", "failed", "skipped", "uncertain"]);
   return {
     lastAnnouncement: last !== null && typeof last.postedAt === "string" &&
       (typeof last.streamId === "string" || last.streamId === null)
@@ -82,8 +90,8 @@ const parseAnnouncementState = (value: unknown): DiscordAnnouncementState => {
     terminalOperations: recordOf(record.terminalOperations) === null
       ? {}
       : Object.fromEntries(Object.entries(record.terminalOperations as Record<string, unknown>)
-        .filter((entry): entry is [string, "sent" | "failed" | "skipped"] =>
-          entry[1] === "sent" || entry[1] === "failed" || entry[1] === "skipped")),
+        .filter((entry): entry is [string, "sent" | "failed" | "skipped" | "uncertain"] =>
+          entry[1] === "sent" || entry[1] === "failed" || entry[1] === "skipped" || entry[1] === "uncertain")),
     latest: latest !== null && typeof latest.operationId === "string" && typeof latest.triggerId === "string" &&
       (typeof latest.streamId === "string" || latest.streamId === null) &&
       typeof latest.status === "string" && validStatuses.has(latest.status) && typeof latest.updatedAt === "string"
@@ -91,7 +99,7 @@ const parseAnnouncementState = (value: unknown): DiscordAnnouncementState => {
         operationId: latest.operationId,
         triggerId: latest.triggerId,
         streamId: latest.streamId,
-        status: latest.status as "sending" | "retrying" | "sent" | "failed" | "skipped",
+        status: latest.status as "sending" | "retrying" | "sent" | "failed" | "skipped" | "uncertain",
         updatedAt: latest.updatedAt,
         ...(typeof latest.reason === "string" ? { reason: latest.reason } : {}),
         ...(typeof latest.retryAt === "string" ? { retryAt: latest.retryAt } : {}),
@@ -129,6 +137,11 @@ export const scheduleDiscordAnnouncement = async (
     ...identity,
     triggerId: event.triggerId,
     login: eventLogin(event),
+    guildId: connection.guildId,
+    connectedAt: connection.connectedAt,
+    announcementChannelId: event.settings.announcementChannelId,
+    announcementPingRoleId: event.settings.announcementPingRoleId,
+    announcementText: event.settings.announcementText,
   };
   const alarmKey = `${ANNOUNCEMENT_ALARM_PREFIX}${identity.operationId}`;
   await context.storage.put(`${ANNOUNCEMENT_PENDING_PREFIX}${identity.operationId}`, pending);
@@ -206,6 +219,45 @@ const finishFailure = async (
   }], new Date(now).toISOString());
 };
 
+const finishUncertain = async (
+  context: ModuleAlarmContext,
+  pending: PendingDiscordAnnouncement,
+  state: DiscordAnnouncementState,
+  now: number,
+): Promise<DiscordAnnouncementState> => {
+  const updated: DiscordAnnouncementState = {
+    ...state,
+    terminalOperations: Object.fromEntries(Object.entries({ ...state.terminalOperations, [pending.operationId]: "uncertain" as const }).slice(-100)),
+    latest: {
+      operationId: pending.operationId,
+      triggerId: pending.triggerId,
+      streamId: pending.streamId,
+      status: "uncertain",
+      reason: "delivery_unknown",
+      updatedAt: new Date(now).toISOString(),
+    },
+  };
+  await setStatus(context, updated);
+  await deletePending(context, pending);
+  await context.writeDiagnostics?.(pending.triggerId, [{
+    code: "discord.announcement.failed",
+    detail: { reason: "delivery_unknown" },
+  }], new Date(now).toISOString());
+  return updated;
+};
+
+const pendingForClaim = (claim: NonNullable<DiscordAnnouncementState["latest"]>): PendingDiscordAnnouncement => ({
+  operationId: claim.operationId,
+  triggerId: claim.triggerId,
+  streamId: claim.streamId,
+  login: "",
+  guildId: "",
+  connectedAt: "",
+  announcementChannelId: "",
+  announcementPingRoleId: null,
+  announcementText: "",
+});
+
 const queueRetry = async (
   context: ModuleAlarmContext,
   alarmKey: string,
@@ -273,50 +325,49 @@ export const handleDiscordAnnouncementAlarm = async (
   const pendingRecord = recordOf(pendingValue);
   if (pendingRecord === null || pendingRecord.operationId !== operationId || typeof pendingRecord.triggerId !== "string" ||
       (typeof pendingRecord.streamId !== "string" && pendingRecord.streamId !== null) || typeof pendingRecord.login !== "string" ||
+      typeof pendingRecord.guildId !== "string" || typeof pendingRecord.connectedAt !== "string" ||
+      typeof pendingRecord.announcementChannelId !== "string" ||
+      (typeof pendingRecord.announcementPingRoleId !== "string" && pendingRecord.announcementPingRoleId !== null) ||
+      typeof pendingRecord.announcementText !== "string" ||
       (pendingRecord.retryCount !== undefined && (!Number.isSafeInteger(pendingRecord.retryCount) || Number(pendingRecord.retryCount) < 0))) return undefined;
   const pending = pendingRecord as unknown as PendingDiscordAnnouncement;
-  const settings = await settingsForChannel(context);
-  if (settings === null || !settings.announcementEnabled || settings.announcementChannelId === null) {
-    await deletePending(context, pending);
-    return undefined;
-  }
-  const connection = await getDiscordServerConnection(context.DB, context.channelId);
-  if (connection === null) {
-    await deletePending(context, pending);
-    return undefined;
-  }
-
-  const now = Date.now();
-  const state = parseAnnouncementState(await context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY));
-  const current = state.latest?.operationId === pending.operationId ? state.latest : null;
-  if (state.terminalOperations[pending.operationId] !== undefined ||
-      current?.status === "sent" || current?.status === "failed" || current?.status === "skipped") {
-    await deletePending(context, pending);
-    return undefined;
-  }
-  if (pending.streamId !== null && state.announcedStreams[pending.streamId] !== undefined) {
-    await skipAnnouncement(context, pending, state, "already_announced", now);
-    return undefined;
-  }
-  if (current?.status === "retrying" && current.retryAt !== undefined) {
-    const retryAt = Date.parse(current.retryAt);
-    if (Number.isFinite(retryAt) && retryAt > now) {
-      await context.schedule(alarmKey, retryAt, undefined, null, undefined, undefined, "announcement");
+  let now = Date.now();
+  let state = parseAnnouncementState(await context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY));
+  let current = state.latest?.operationId === pending.operationId ? state.latest : null;
+  if (state.latest?.status === "sending") {
+    const claimedAt = Date.parse(state.latest.updatedAt);
+    if (Number.isFinite(claimedAt) && now - claimedAt < ANNOUNCEMENT_CLAIM_TIMEOUT_MS) {
+      await context.schedule(alarmKey, claimedAt + ANNOUNCEMENT_CLAIM_TIMEOUT_MS, undefined, null, undefined, undefined, "announcement");
       return "retain";
     }
+    const recoveryToken = await context.beginDiscordReconcileMutation();
+    if (recoveryToken === null) {
+      await context.schedule(alarmKey, now + 30_000, undefined, null, undefined, undefined, "announcement");
+      return "retain";
+    }
+    try {
+      now = Date.now();
+      state = parseAnnouncementState(await context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY));
+      const sendingClaim = state.latest?.status === "sending" ? state.latest : null;
+      if (sendingClaim !== null) {
+        const freshClaimedAt = Date.parse(sendingClaim.updatedAt);
+        if (Number.isFinite(freshClaimedAt) && now - freshClaimedAt < ANNOUNCEMENT_CLAIM_TIMEOUT_MS) {
+          await context.schedule(alarmKey, freshClaimedAt + ANNOUNCEMENT_CLAIM_TIMEOUT_MS, undefined, null, undefined, undefined, "announcement");
+          return "retain";
+        }
+        state = await finishUncertain(context, pendingForClaim(sendingClaim), state, now);
+        if (sendingClaim.operationId === pending.operationId) return undefined;
+      }
+    } finally {
+      await context.endDiscordReconcileMutation(recoveryToken);
+    }
+    current = state.latest?.operationId === pending.operationId ? state.latest : null;
   }
-  if (current?.status === "sending") {
-    const claimedAt = Date.parse(current.updatedAt);
-    if (Number.isFinite(claimedAt) && now - claimedAt < 60_000) return undefined;
-    await finishFailure(context, pending, state, "delivery_unknown", now);
+  if (state.terminalOperations[pending.operationId] !== undefined ||
+      current?.status === "sent" || current?.status === "failed" || current?.status === "skipped" || current?.status === "uncertain") {
+    await deletePending(context, pending);
     return undefined;
   }
-  const lastPostedAt = state.lastAnnouncement === null ? Number.NaN : Date.parse(state.lastAnnouncement.postedAt);
-  if (Number.isFinite(lastPostedAt) && now - lastPostedAt < ANNOUNCEMENT_COOLDOWN_MS) {
-    await skipAnnouncement(context, pending, state, "cooldown", now);
-    return undefined;
-  }
-
   const channelName = await context.DB.prepare("SELECT display_name AS displayName FROM channels WHERE channel_id = ?")
     .bind(context.channelId).first<{ displayName: string }>();
   const values = {
@@ -325,11 +376,12 @@ export const handleDiscordAnnouncementAlarm = async (
   };
   let renderedText: string;
   try {
-    renderedText = (await context.renderTemplate(settings.announcementText, values, now)).text;
+    renderedText = (await context.renderTemplate(pending.announcementText, values, now)).text;
   } catch {
-    renderedText = fallbackRenderedText(settings.announcementText, values);
+    renderedText = fallbackRenderedText(pending.announcementText, values);
   }
-  const roleId = settings.announcementPingRoleId;
+  const roleId = pending.announcementPingRoleId;
+
   const mention = roleId === null ? "" : `<@&${roleId}> `;
   const content = truncateDiscordContent(`${mention}${renderedText}`, DISCORD_MESSAGE_MAX_LENGTH);
   const body = {
@@ -337,40 +389,113 @@ export const handleDiscordAnnouncementAlarm = async (
     allowed_mentions: { parse: [], roles: roleId === null ? [] : [roleId] },
   };
 
-  const claimNow = Date.now();
-  const claimState = parseAnnouncementState(await context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY));
-  const claimCurrent = claimState.latest?.operationId === pending.operationId ? claimState.latest : null;
-  if (claimState.terminalOperations[pending.operationId] !== undefined ||
-      claimCurrent?.status === "sent" || claimCurrent?.status === "failed" || claimCurrent?.status === "skipped") {
-    await deletePending(context, pending);
-    return undefined;
-  }
-  if (pending.streamId !== null && claimState.announcedStreams[pending.streamId] !== undefined) {
-    await skipAnnouncement(context, pending, claimState, "already_announced", claimNow);
-    return undefined;
-  }
-  if (claimState.latest?.status === "sending") {
-    if (claimState.latest.operationId === pending.operationId) return undefined;
-    await context.schedule(alarmKey, claimNow + 30_000, undefined, null, undefined, undefined, "announcement");
+  const mutationToken = await context.beginDiscordReconcileMutation();
+  if (mutationToken === null) {
+    await context.schedule(alarmKey, Date.now() + 30_000, undefined, null, undefined, undefined, "announcement");
     return "retain";
   }
-  if (claimCurrent?.status === "retrying" && claimCurrent.retryAt !== undefined) {
-    const retryAt = Date.parse(claimCurrent.retryAt);
-    if (Number.isFinite(retryAt) && retryAt > claimNow) {
-      await context.schedule(alarmKey, retryAt, undefined, null, undefined, undefined, "announcement");
-      return "retain";
-    }
-  }
-  const claimLastPostedAt = claimState.lastAnnouncement === null ? Number.NaN : Date.parse(claimState.lastAnnouncement.postedAt);
-  if (Number.isFinite(claimLastPostedAt) && claimNow - claimLastPostedAt < ANNOUNCEMENT_COOLDOWN_MS) {
-    await skipAnnouncement(context, pending, claimState, "cooldown", claimNow);
-    return undefined;
-  }
-
-  // Persist the claim after all fallible rendering work and immediately before the POST.
   try {
+    now = Date.now();
+    state = parseAnnouncementState(await context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY));
+    current = state.latest?.operationId === pending.operationId ? state.latest : null;
+    if (state.latest?.status === "sending") {
+      const sendingClaim = state.latest;
+      const claimedAt = Date.parse(sendingClaim.updatedAt);
+      if (Number.isFinite(claimedAt) && now - claimedAt < ANNOUNCEMENT_CLAIM_TIMEOUT_MS) {
+        await context.schedule(alarmKey, claimedAt + ANNOUNCEMENT_CLAIM_TIMEOUT_MS, undefined, null, undefined, undefined, "announcement");
+        return "retain";
+      }
+      state = await finishUncertain(context, pendingForClaim(sendingClaim), state, now);
+      if (sendingClaim.operationId === pending.operationId) return undefined;
+      current = state.latest?.operationId === pending.operationId ? state.latest : null;
+    }
+    if (state.terminalOperations[pending.operationId] !== undefined || current?.status === "sent" ||
+        current?.status === "failed" || current?.status === "skipped" || current?.status === "uncertain") {
+      await deletePending(context, pending);
+      return undefined;
+    }
+    const [latestSettings, latestConnection] = await Promise.all([
+      settingsForChannel(context),
+      getDiscordServerConnection(context.DB, context.channelId),
+    ]);
+    if (latestSettings === null || !latestSettings.announcementEnabled ||
+        latestSettings.announcementChannelId !== pending.announcementChannelId ||
+        latestSettings.announcementPingRoleId !== pending.announcementPingRoleId ||
+        latestSettings.announcementText !== pending.announcementText || latestConnection === null ||
+        latestConnection.guildId !== pending.guildId || latestConnection.connectedAt !== pending.connectedAt) {
+      await skipAnnouncement(context, pending, state, "settings_changed", now);
+      return undefined;
+    }
+    if (pending.streamId !== null && state.announcedStreams[pending.streamId] !== undefined) {
+      await skipAnnouncement(context, pending, state, "already_announced", now);
+      return undefined;
+    }
+    if (current?.status === "retrying" && current.retryAt !== undefined) {
+      const retryAt = Date.parse(current.retryAt);
+      if (Number.isFinite(retryAt) && retryAt > now) {
+        await context.schedule(alarmKey, retryAt, undefined, null, undefined, undefined, "announcement");
+        return "retain";
+      }
+    }
+    const lastPostedAt = state.lastAnnouncement === null ? Number.NaN : Date.parse(state.lastAnnouncement.postedAt);
+    if (Number.isFinite(lastPostedAt) && now - lastPostedAt < ANNOUNCEMENT_COOLDOWN_MS) {
+      await skipAnnouncement(context, pending, state, "cooldown", now);
+      return undefined;
+    }
+
+    let channels;
+    try {
+      channels = await listDiscordTextChannels(context.environment, latestConnection.guildId);
+    } catch (error: unknown) {
+      return await queueRetry(
+        context,
+        alarmKey,
+        pending,
+        state,
+        error instanceof DiscordRequestError ? error.retryAfterSeconds : null,
+        Date.now(),
+      );
+    }
+    if (!channels.some(({ id }) => id === pending.announcementChannelId)) {
+      await finishFailure(context, pending, state, "channel_missing", Date.now());
+      return undefined;
+    }
+    if (roleId !== null) {
+      let roles;
+      try {
+        roles = await listDiscordGuildRoles(context.environment, latestConnection.guildId);
+      } catch (error: unknown) {
+        return await queueRetry(
+          context,
+          alarmKey,
+          pending,
+          state,
+          error instanceof DiscordRequestError ? error.retryAfterSeconds : null,
+          Date.now(),
+        );
+      }
+      if (!roles.some(({ id }) => id === roleId)) {
+        await finishFailure(context, pending, state, "role_missing", Date.now());
+        return undefined;
+      }
+    }
+
+    const [finalSettings, finalConnection] = await Promise.all([
+      settingsForChannel(context),
+      getDiscordServerConnection(context.DB, context.channelId),
+    ]);
+    if (finalSettings === null || !finalSettings.announcementEnabled ||
+        finalSettings.announcementChannelId !== pending.announcementChannelId ||
+        finalSettings.announcementPingRoleId !== pending.announcementPingRoleId ||
+        finalSettings.announcementText !== pending.announcementText || finalConnection === null ||
+        finalConnection.guildId !== pending.guildId || finalConnection.connectedAt !== pending.connectedAt) {
+      await skipAnnouncement(context, pending, state, "settings_changed", Date.now());
+      return undefined;
+    }
+
+    const claimNow = Date.now();
     const claimedState: DiscordAnnouncementState = {
-      ...claimState,
+      ...state,
       latest: {
         operationId: pending.operationId,
         triggerId: pending.triggerId,
@@ -381,41 +506,53 @@ export const handleDiscordAnnouncementAlarm = async (
       },
     };
     await setStatus(context, claimedState);
-    await discordApiRequest(context.environment, "POST", `/channels/${encodeURIComponent(settings.announcementChannelId)}/messages`, body);
-  } catch (error: unknown) {
-    if (error instanceof DiscordRequestError &&
-        (error.status === 429 || error.status >= 500 && error.status <= 599)) {
-      return await queueRetry(context, alarmKey, pending, claimState, error.retryAfterSeconds, Date.now());
+    try {
+      await discordApiRequest(context.environment, "POST", `/channels/${encodeURIComponent(finalSettings.announcementChannelId)}/messages`, body);
+    } catch (error: unknown) {
+      if (error instanceof DiscordRequestError && error.status === 429) {
+        return await queueRetry(context, alarmKey, pending, state, error.retryAfterSeconds, Date.now());
+      }
+      if ((error instanceof DiscordRequestError && error.status >= 500 && error.status <= 599) || !(error instanceof DiscordRequestError)) {
+        await finishUncertain(context, pending, state, Date.now());
+        return undefined;
+      }
+      const reason = error instanceof DiscordRequestError && error.status === 403 ? "permissions_missing"
+        : error instanceof DiscordRequestError && error.status === 404 ? "channel_missing"
+          : error instanceof DiscordRequestError ? `discord_http_${String(error.status)}` : "network_error";
+      await finishFailure(context, pending, state, reason, Date.now());
+      return undefined;
     }
-    const reason = error instanceof DiscordRequestError && error.status === 403 ? "permissions_missing"
-      : error instanceof DiscordRequestError && error.status === 404 ? "channel_missing"
-        : error instanceof DiscordRequestError ? `discord_http_${String(error.status)}` : "network_error";
-    await finishFailure(context, pending, claimState, reason, Date.now());
-    return undefined;
-  }
 
-  const postedAt = new Date(Date.now()).toISOString();
-  const announcedStreams: Record<string, string> = {
-    ...claimState.announcedStreams,
-    ...(pending.streamId === null ? {} : { [pending.streamId]: postedAt }),
-  };
-  const retentionCutoff = Date.now() - 30 * 24 * 60 * 60_000;
-  const retainedStreams = Object.fromEntries(Object.entries(announcedStreams)
-    .filter(([, timestamp]) => Date.parse(timestamp) >= retentionCutoff)
-    .sort((left, right) => Date.parse(right[1]) - Date.parse(left[1])).slice(0, 100));
-  await setStatus(context, {
-    ...claimState,
-    lastAnnouncement: { streamId: pending.streamId, postedAt },
-    announcedStreams: retainedStreams,
-    terminalOperations: Object.fromEntries(Object.entries({ ...claimState.terminalOperations, [pending.operationId]: "sent" as const }).slice(-100)),
-    latest: {
-      operationId: pending.operationId,
-      triggerId: pending.triggerId,
-      streamId: pending.streamId,
-      status: "sent",
-      updatedAt: postedAt,
-    },
-  });
-  await deletePending(context, pending);
-  return undefined;
+    const postedAt = new Date(Date.now()).toISOString();
+    const announcedStreams: Record<string, string> = {
+      ...state.announcedStreams,
+      ...(pending.streamId === null ? {} : { [pending.streamId]: postedAt }),
+    };
+    const retentionCutoff = Date.now() - 30 * 24 * 60 * 60_000;
+    const retainedStreams = Object.fromEntries(Object.entries(announcedStreams)
+      .filter(([, timestamp]) => Date.parse(timestamp) >= retentionCutoff)
+      .sort((left, right) => Date.parse(right[1]) - Date.parse(left[1])).slice(0, 100));
+    try {
+      await setStatus(context, {
+        ...state,
+        lastAnnouncement: { streamId: pending.streamId, postedAt },
+        announcedStreams: retainedStreams,
+        terminalOperations: Object.fromEntries(Object.entries({ ...state.terminalOperations, [pending.operationId]: "sent" as const }).slice(-100)),
+        latest: {
+          operationId: pending.operationId,
+          triggerId: pending.triggerId,
+          streamId: pending.streamId,
+          status: "sent",
+          updatedAt: postedAt,
+        },
+      });
+    } catch {
+      await context.schedule(alarmKey, claimNow + ANNOUNCEMENT_CLAIM_TIMEOUT_MS, undefined, null, undefined, undefined, "announcement");
+      return "retain";
+    }
+    await deletePending(context, pending);
+    return undefined;
+  } finally {
+    await context.endDiscordReconcileMutation(mutationToken);
+  }
 };

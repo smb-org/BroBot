@@ -340,6 +340,24 @@ const parseDiscordRoles = (value: unknown): DiscordServerRole[] | null => {
   return roles.length === value.length ? roles : null;
 };
 
+export const listDiscordGuildRoles = async (
+  environment: DiscordEnvironment,
+  guildId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<DiscordServerRole[]> => {
+  const value = await discordApiRequest(
+    environment,
+    "GET",
+    `/guilds/${encodeURIComponent(guildId)}/roles`,
+    undefined,
+    undefined,
+    fetcher,
+  );
+  const roles = parseDiscordRoles(value);
+  if (roles === null) throw new Error("Discord role response was invalid.");
+  return roles;
+};
+
 export const discordSelectableRoles = (roles: readonly DiscordServerRole[], guildId: string): DiscordServerRole[] =>
   roles.filter((role) => role.id !== guildId && !role.managed);
 

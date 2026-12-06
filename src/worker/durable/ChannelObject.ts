@@ -5309,6 +5309,8 @@ export class ChannelObject extends DurableObject<Env> {
     const handler = `module:${moduleId}:${registration.key}`;
     const context: ModuleAlarmContext = {
       DB: this.env.DB,
+      beginDiscordReconcileMutation: () => this.beginDiscordReconcileMutation(),
+      endDiscordReconcileMutation: (token) => this.endDiscordReconcileMutation(token),
       ...(moduleId === "raid" ? {
         recoverShoutoutDiagnostic: (idempotencyKey) => this.writePendingRaidShoutoutDiagnostic(idempotencyKey),
         sendShoutout: async (

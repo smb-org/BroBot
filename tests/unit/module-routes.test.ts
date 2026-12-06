@@ -10,6 +10,7 @@ import { emoteSlotsModule } from "../../src/modules/emote_slots";
 import { DEFAULT_EMOTE_SLOT_SETTINGS } from "../../src/modules/emote_slots/contracts";
 import { songRequestsModule } from "../../src/modules/song_requests";
 import { songRequestsSettingsForLanguage } from "../../src/modules/song_requests/contracts";
+import { discordSettingsSchema } from "../../src/modules/discord/contracts";
 import { textCommandModule } from "../../src/modules/text_commands";
 import { encryptJson, parseKeyRing } from "../../src/worker/auth/crypto";
 import { insertChannel, insertLoginIdentityAndSession, insertMember, testKey as key } from "./fixtures";
@@ -136,7 +137,7 @@ const scopedTestModule: BotModule<typeof dependencyTestSchema> = {
   defaultSettings: {},
   broadcasterScopes: ["channel:manage:polls"],
 };
-const discordTestSchema = z.object({ chatHintEnabled: z.boolean() });
+const discordTestSchema = discordSettingsSchema;
 const discordTrackedGrantState = { count: 0 };
 const discordBeforeDisable = vi.fn(() => {
   discordTrackedGrantState.count = 0;
@@ -146,7 +147,10 @@ const discordTestModule: BotModule<typeof discordTestSchema> = {
   id: "discord",
   navigationCategory: "admin",
   settingsSchema: discordTestSchema,
-  defaultSettings: { chatHintEnabled: true },
+  defaultSettings: discordSettingsSchema.parse({}),
+  validateSettings: (settings) => settings.announcementEnabled && settings.announcementChannelId === null
+    ? "discord_announcement_channel_required"
+    : null,
   beforeDisable: discordBeforeDisable,
 };
 
@@ -504,6 +508,153 @@ describe("Module management in the panel", () => {
     await expect(database.prepare(
       "SELECT enabled FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
     ).bind("discord-configured-enable").first()).resolves.toEqual({ enabled: 1 });
+  });
+
+  it("rejects announcement destinations outside the connected guild when saving settings", async () => {
+    registeredModules.push(discordTestModule);
+    const channelId = "discord-destination";
+    const unconnectedChannelId = "discord-no-server";
+    const guildId = "990000000000000101";
+    const validChannelId = "990000000000000151";
+    const foreignChannelId = "990000000000000152";
+    const validRoleId = "990000000000000161";
+    const foreignRoleId = "990000000000000162";
+    await insertChannel(database, channelId);
+    await insertChannel(database, unconnectedChannelId);
+    await insertLoginIdentityAndSession(database, "user-discord-manager");
+    await insertMember(database, channelId, "user-discord-manager", "manager");
+    await insertMember(database, unconnectedChannelId, "user-discord-manager", "manager");
+    const defaults = discordSettingsSchema.parse({});
+    for (const id of [channelId, unconnectedChannelId]) {
+      await database.prepare(
+        "INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision) VALUES (?, 'discord', 1, ?, 1)",
+      ).bind(id, JSON.stringify(defaults)).run();
+    }
+    await database.prepare(
+      "INSERT INTO discord_guilds (channel_id, guild_id, connected_at, connected_by) VALUES (?, ?, ?, ?)",
+    ).bind(channelId, guildId, "2026-12-01T10:00:00.000Z", "fictional-manager").run();
+
+    const discordChannelState = vi.fn(() => Promise.resolve({ teardown: false, disconnecting: false }));
+    const channelObject = {
+      discordChannelState,
+      beginDiscordReconcileMutation: vi.fn(() => Promise.resolve("fictional-mutation-token")),
+      endDiscordReconcileMutation: vi.fn(() => Promise.resolve(undefined)),
+    };
+    environment = {
+      ...environment,
+      CHANNEL: { idFromName: (id: string) => id, get: () => channelObject },
+      APP_ENV: "local",
+      DISCORD_API_BASE: "https://discord.example/api/v10",
+      DISCORD_CLIENT_ID: "fictional-discord-client",
+      DISCORD_CLIENT_SECRET: "fictional-discord-secret",
+      DISCORD_BOT_TOKEN: "fictional-discord-bot-token",
+    } as unknown as Env;
+    let unavailableList: "channels" | "roles" | null = null;
+    const fetcher = vi.fn<typeof fetch>((input) => {
+      const url = urlForFetchInput(input);
+      if (url.pathname.endsWith("/channels")) return Promise.resolve(unavailableList === "channels"
+        ? Response.json({ message: "Channels unavailable." }, { status: 503 })
+        : Response.json([{ id: validChannelId, name: "announcements", type: 0 }]));
+      if (url.pathname.endsWith("/roles")) return Promise.resolve(unavailableList === "roles"
+        ? Response.json({ message: "Roles unavailable." }, { status: 503 })
+        : Response.json([
+          { id: guildId, name: "@everyone", position: 0, permissions: "0", managed: false },
+          { id: validRoleId, name: "Harbor Crew", position: 1, permissions: "0", managed: false },
+        ]));
+      throw new Error(`Unexpected Discord request: ${url.pathname}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const settingsPath = (id: string) => `/api/channels/${id}/modules/discord/settings`;
+    const enabledSettings = (channel: string, role: string | null) => ({
+      ...defaults,
+      announcementEnabled: true,
+      announcementChannelId: channel,
+      announcementPingRoleId: role,
+    });
+
+    const unconnected = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(unconnectedChannelId), "PATCH", {
+      revision: 1,
+      settings: enabledSettings(validChannelId, validRoleId),
+    }), environment);
+    expect(unconnected.status).toBe(400);
+    await expect(unconnected.json()).resolves.toMatchObject({
+      error: "module_settings_invalid",
+      path: "settings.announcementChannelId",
+      reasonCode: "custom",
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const disabledSettings = { ...defaults, announcementEnabled: false, chatHintEnabled: false };
+    const disabled = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(unconnectedChannelId), "PATCH", {
+      revision: 1,
+      settings: disabledSettings,
+    }), environment);
+    expect(disabled.status).toBe(200);
+    await expect(disabled.json()).resolves.toMatchObject({ settings: { announcementEnabled: false, chatHintEnabled: false } });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const disconnectedSettings = enabledSettings(validChannelId, validRoleId);
+    await database.prepare(
+      "UPDATE channel_modules SET settings = ? WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind(JSON.stringify(disconnectedSettings), unconnectedChannelId).run();
+    const unrelatedSave = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(unconnectedChannelId), "PATCH", {
+      revision: 2,
+      settings: { ...disconnectedSettings, chatHintEnabled: false },
+    }), environment);
+    expect(unrelatedSave.status).toBe(200);
+    await expect(unrelatedSave.json()).resolves.toMatchObject({ settings: { announcementEnabled: true, chatHintEnabled: false } });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const foreignChannel = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(channelId), "PATCH", {
+      revision: 1,
+      settings: enabledSettings(foreignChannelId, null),
+    }), environment);
+    expect(foreignChannel.status).toBe(400);
+    await expect(foreignChannel.json()).resolves.toMatchObject({
+      error: "module_settings_invalid",
+      path: "settings.announcementChannelId",
+      reasonCode: "custom",
+    });
+
+    const foreignRole = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(channelId), "PATCH", {
+      revision: 1,
+      settings: enabledSettings(validChannelId, foreignRoleId),
+    }), environment);
+    expect(foreignRole.status).toBe(400);
+    await expect(foreignRole.json()).resolves.toMatchObject({
+      error: "module_settings_invalid",
+      path: "settings.announcementPingRoleId",
+      reasonCode: "custom",
+    });
+
+    unavailableList = "channels";
+    const unreadableChannels = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(channelId), "PATCH", {
+      revision: 1,
+      settings: enabledSettings(validChannelId, null),
+    }), environment);
+    expect(unreadableChannels.status).toBe(400);
+    await expect(unreadableChannels.json()).resolves.toMatchObject({
+      error: "module_settings_invalid",
+      path: "settings.announcementChannelId",
+      reasonCode: "custom",
+    });
+
+    unavailableList = "roles";
+    const unreadableRoles = await panelRouter.fetch(await requestFor("user-discord-manager", settingsPath(channelId), "PATCH", {
+      revision: 1,
+      settings: enabledSettings(validChannelId, validRoleId),
+    }), environment);
+    expect(unreadableRoles.status).toBe(400);
+    await expect(unreadableRoles.json()).resolves.toMatchObject({
+      error: "module_settings_invalid",
+      path: "settings.announcementPingRoleId",
+      reasonCode: "custom",
+    });
+
+    const row = await database.prepare(
+      "SELECT revision FROM channel_modules WHERE channel_id = ? AND module_id = 'discord'",
+    ).bind(channelId).first();
+    expect(row).toEqual({ revision: 1 });
   });
 
   it("keeps the legacy slot pair payout when reading and saving another setting", async () => {

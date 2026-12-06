@@ -68,7 +68,12 @@ import { fetchTwitchUsersById } from "../twitch/user-resolution";
 import { readTextBlockGraphRevision, textBlockWriteGuard } from "../../modules/contracts/text-block-write-guard";
 import { effectiveEventTemplateDeclarations } from "../../modules/contracts/text-block-validation";
 import { defaultModuleActivationOperations, runModuleActivationPostCommit } from "../module-activation";
-import { isDiscordConfigured } from "../../modules/discord/adapters/discord";
+import {
+  isDiscordConfigured,
+  listDiscordGuildRoles,
+  listDiscordTextChannels,
+} from "../../modules/discord/adapters/discord";
+import { getDiscordServerConnection } from "../../modules/discord/repository";
 
 interface ModuleRouteEnvironment {
   Bindings: Env;
@@ -1014,6 +1019,59 @@ moduleRouter.patch("/api/channels/:channelId/modules/:moduleId/settings", async 
   }
   const semanticError = module.validateSettings?.(settings.data);
   if (semanticError !== undefined && semanticError !== null) return context.json({ error: semanticError }, 400);
+  let expectedDiscordConnection: { guildId: string; connectedAt: string } | null = null;
+  if (module.id === "discord") {
+    const discordSettings = settings.data as Record<string, unknown>;
+    let existingDiscordSettings: Record<string, unknown> | null = null;
+    try {
+      const parsed = module.settingsSchema.safeParse(JSON.parse(stored.settings) as unknown);
+      if (parsed.success) existingDiscordSettings = parsed.data as Record<string, unknown>;
+    } catch { /* Treat unreadable saved settings as requiring full destination validation. */ }
+    const destinationChanged = existingDiscordSettings === null ||
+      existingDiscordSettings.announcementChannelId !== discordSettings.announcementChannelId ||
+      existingDiscordSettings.announcementPingRoleId !== discordSettings.announcementPingRoleId;
+    const enablingAnnouncement = existingDiscordSettings?.announcementEnabled !== true && discordSettings.announcementEnabled === true;
+    if (discordSettings.announcementEnabled === true && (destinationChanged || enablingAnnouncement)) {
+      const channelError = (reason: string): Response => context.json({
+        error: "module_settings_invalid",
+        path: "settings.announcementChannelId",
+        reasonCode: "custom",
+        reason,
+      }, 400);
+      const roleError = (reason: string): Response => context.json({
+        error: "module_settings_invalid",
+        path: "settings.announcementPingRoleId",
+        reasonCode: "custom",
+        reason,
+      }, 400);
+      const connection = await getDiscordServerConnection(context.env.DB, channelId);
+      if (connection === null) return channelError("Connect a Discord server before enabling announcements.");
+      const announcementChannelId = discordSettings.announcementChannelId;
+      if (typeof announcementChannelId !== "string") return channelError("Choose a postable text channel from the connected Discord server.");
+      let channels;
+      try {
+        channels = await listDiscordTextChannels(context.env, connection.guildId);
+      } catch {
+        return channelError("Discord channels could not be checked. Try again.");
+      }
+      if (!channels.some(({ id }) => id === announcementChannelId)) {
+        return channelError("Choose a postable text channel from the connected Discord server.");
+      }
+      const announcementPingRoleId = discordSettings.announcementPingRoleId;
+      if (typeof announcementPingRoleId === "string") {
+        let roles;
+        try {
+          roles = await listDiscordGuildRoles(context.env, connection.guildId);
+        } catch {
+          return roleError("Discord roles could not be checked. Try again.");
+        }
+        if (!roles.some(({ id }) => id === announcementPingRoleId)) {
+          return roleError("Choose a role from the connected Discord server.");
+        }
+      }
+      expectedDiscordConnection = connection;
+    }
+  }
   const commandCollision = await moduleCommandCollision(context.env.DB, channelId, module.id, settings.data);
   if (commandCollision !== null) return context.json({ error: "module_command_collision", command: commandCollision }, 409);
   const commandTokens = effectiveModuleCommandTokens(module, settings.data);
@@ -1081,6 +1139,18 @@ moduleRouter.patch("/api/channels/:channelId/modules/:moduleId/settings", async 
   if (discordObject !== null && discordMutationToken === null) return context.json({ error: "discord_cleanup_in_progress" }, 409);
   let changed: boolean;
   try {
+    if (expectedDiscordConnection !== null) {
+      const latestConnection = await getDiscordServerConnection(context.env.DB, channelId);
+      if (latestConnection === null || latestConnection.guildId !== expectedDiscordConnection.guildId ||
+          latestConnection.connectedAt !== expectedDiscordConnection.connectedAt) {
+        return context.json({
+          error: "module_settings_invalid",
+          path: "settings.announcementChannelId",
+          reasonCode: "custom",
+          reason: "The connected Discord server changed. Check the announcement destination and try again.",
+        }, 400);
+      }
+    }
     changed = await updateChannelModuleSettingsWithAudit(
       context.env.DB,
       actorOf(context),
