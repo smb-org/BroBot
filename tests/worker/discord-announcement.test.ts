@@ -63,6 +63,8 @@ const createContext = (options: {
   const diagnostics: unknown[] = [];
   const postResponses: Array<Response | Error> = [];
   let sentStatusWriteFailures = options.failSentStatusWrite ?? 0;
+  let sendingStatusWriteHook: (() => void) | undefined;
+  let mutationOwner = "fictional-discord-mutation";
   const database = makeDatabase(options);
   const fetcher = vi.fn<typeof fetch>((input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -98,6 +100,7 @@ const createContext = (options: {
           return Promise.reject(new Error("Status storage unavailable."));
         }
         values.set(key, value);
+        if (key === DISCORD_ANNOUNCEMENT_STATUS_KEY && status.latest?.status === "sending") sendingStatusWriteHook?.();
         return Promise.resolve();
       },
       delete: (key: string) => Promise.resolve(values.delete(key)),
@@ -111,6 +114,7 @@ const createContext = (options: {
     })),
     schedule: (key: string, deadline: number) => { scheduled.push({ key, deadline }); return Promise.resolve(); },
     beginDiscordReconcileMutation: () => Promise.resolve("fictional-discord-mutation"),
+    ownsDiscordReconcileMutation: (token: string) => Promise.resolve(token === mutationOwner),
     endDiscordReconcileMutation: () => Promise.resolve(),
     writeDiagnostics: (_triggerId: string, records: readonly unknown[]) => { diagnostics.push(...records); return Promise.resolve(); },
     channelLanguage: () => Promise.resolve("en" as const),
@@ -119,6 +123,8 @@ const createContext = (options: {
     context, values, scheduled, diagnostics, fetcher, postResponses,
     setSettings: (value: unknown) => { database.setSettings(value); },
     setConnection: (value: { channelId: string; guildId: string; connectedAt: string; connectedBy: string } | null) => { database.setConnection(value); },
+    onSendingStatusWrite: (hook: () => void) => { sendingStatusWriteHook = hook; },
+    takeMutationBarrier: () => { mutationOwner = "fictional-manager-mutation"; },
   };
 };
 
@@ -290,6 +296,42 @@ describe("Discord go-live announcement alarm", () => {
     await runAlarm(harness.context, key);
 
     expect(postCalls(harness)).toHaveLength(0);
+  });
+
+  it("skips without posting when another mutation takes over after the sending status write", async () => {
+    const harness = createContext();
+    harness.onSendingStatusWrite(() => {
+      harness.takeMutationBarrier();
+    });
+    vi.stubGlobal("fetch", harness.fetcher);
+    const key = await scheduledEvent(harness.context);
+
+    await runAlarm(harness.context, key);
+
+    expect(postCalls(harness)).toHaveLength(0);
+    expect(await harness.context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY)).toMatchObject({
+      terminalOperations: { [STREAM_ID]: "skipped" },
+      latest: { status: "skipped", reason: "settings_changed" },
+    });
+    expect(harness.scheduled).toHaveLength(1);
+  });
+
+  it("rechecks settings immediately before posting after the sending status write", async () => {
+    const harness = createContext();
+    harness.onSendingStatusWrite(() => {
+      harness.setSettings({ ...settings, announcementEnabled: false });
+    });
+    vi.stubGlobal("fetch", harness.fetcher);
+    const key = await scheduledEvent(harness.context);
+
+    await runAlarm(harness.context, key);
+
+    expect(postCalls(harness)).toHaveLength(0);
+    expect(await harness.context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY)).toMatchObject({
+      terminalOperations: { [STREAM_ID]: "skipped" },
+      latest: { status: "skipped", reason: "settings_changed" },
+    });
+    expect(harness.scheduled).toHaveLength(1);
   });
 
   it("does not post a scheduled announcement after the server connection changes", async () => {

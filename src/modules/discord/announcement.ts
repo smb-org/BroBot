@@ -480,19 +480,6 @@ export const handleDiscordAnnouncementAlarm = async (
       }
     }
 
-    const [finalSettings, finalConnection] = await Promise.all([
-      settingsForChannel(context),
-      getDiscordServerConnection(context.DB, context.channelId),
-    ]);
-    if (finalSettings === null || !finalSettings.announcementEnabled ||
-        finalSettings.announcementChannelId !== pending.announcementChannelId ||
-        finalSettings.announcementPingRoleId !== pending.announcementPingRoleId ||
-        finalSettings.announcementText !== pending.announcementText || finalConnection === null ||
-        finalConnection.guildId !== pending.guildId || finalConnection.connectedAt !== pending.connectedAt) {
-      await skipAnnouncement(context, pending, state, "settings_changed", Date.now());
-      return undefined;
-    }
-
     const claimNow = Date.now();
     const claimedState: DiscordAnnouncementState = {
       ...state,
@@ -506,8 +493,21 @@ export const handleDiscordAnnouncementAlarm = async (
       },
     };
     await setStatus(context, claimedState);
+    const [postSettings, postConnection] = await Promise.all([
+      settingsForChannel(context),
+      getDiscordServerConnection(context.DB, context.channelId),
+    ]);
+    if (!await context.ownsDiscordReconcileMutation(mutationToken) ||
+        postSettings === null || !postSettings.announcementEnabled ||
+        postSettings.announcementChannelId !== pending.announcementChannelId ||
+        postSettings.announcementPingRoleId !== pending.announcementPingRoleId ||
+        postSettings.announcementText !== pending.announcementText || postConnection === null ||
+        postConnection.guildId !== pending.guildId || postConnection.connectedAt !== pending.connectedAt) {
+      await skipAnnouncement(context, pending, state, "settings_changed", Date.now());
+      return undefined;
+    }
     try {
-      await discordApiRequest(context.environment, "POST", `/channels/${encodeURIComponent(finalSettings.announcementChannelId)}/messages`, body);
+      await discordApiRequest(context.environment, "POST", `/channels/${encodeURIComponent(postSettings.announcementChannelId)}/messages`, body);
     } catch (error: unknown) {
       if (error instanceof DiscordRequestError && error.status === 429) {
         return await queueRetry(context, alarmKey, pending, state, error.retryAfterSeconds, Date.now());

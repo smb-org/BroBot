@@ -920,6 +920,8 @@ export interface ModuleAlarmContext {
   DB: D1Database;
   /** Fences Discord sends against concurrent settings saves and server disconnects. */
   beginDiscordReconcileMutation: () => Promise<string | null>;
+  /** Returns true while this token still owns an unexpired Discord mutation lease. */
+  ownsDiscordReconcileMutation: (token: string) => Promise<boolean>;
   endDiscordReconcileMutation: (token: string) => Promise<void>;
   /** Sends a shoutout through the host-authenticated Helix integration. */
   sendShoutout?: (
