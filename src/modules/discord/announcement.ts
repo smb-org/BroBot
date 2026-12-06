@@ -493,11 +493,19 @@ export const handleDiscordAnnouncementAlarm = async (
       },
     };
     await setStatus(context, claimedState);
-    const [postSettings, postConnection] = await Promise.all([
-      settingsForChannel(context),
-      getDiscordServerConnection(context.DB, context.channelId),
-    ]);
-    if (!await context.ownsDiscordReconcileMutation(mutationToken) ||
+    let postSettings: DiscordSettings | null;
+    let postConnection: Awaited<ReturnType<typeof getDiscordServerConnection>>;
+    let ownsMutation: boolean;
+    try {
+      [postSettings, postConnection] = await Promise.all([
+        settingsForChannel(context),
+        getDiscordServerConnection(context.DB, context.channelId),
+      ]);
+      ownsMutation = await context.ownsDiscordReconcileMutation(mutationToken);
+    } catch {
+      return await queueRetry(context, alarmKey, pending, state, null, Date.now());
+    }
+    if (!ownsMutation ||
         postSettings === null || !postSettings.announcementEnabled ||
         postSettings.announcementChannelId !== pending.announcementChannelId ||
         postSettings.announcementPingRoleId !== pending.announcementPingRoleId ||

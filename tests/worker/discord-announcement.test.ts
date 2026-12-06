@@ -31,13 +31,20 @@ const makeDatabase = (options: {
     channelId: CHANNEL_ID, guildId: GUILD_ID, connectedAt: "2026-12-01T10:00:00.000Z", connectedBy: "fictional-manager",
   } : options.connection;
   let currentSettings: unknown = options.settings ?? settings;
+  let settingsReadFailures = 0;
   return {
     prepare(query: string) {
       const statement = {
         bind() { return statement; },
         first<T>(): Promise<T | null> {
           if (query.includes("FROM discord_guilds")) return Promise.resolve(connection as T | null);
-          if (query.includes("FROM channel_modules")) return Promise.resolve({ enabled: 1, settings: JSON.stringify(currentSettings) } as T);
+          if (query.includes("FROM channel_modules")) {
+            if (settingsReadFailures > 0) {
+              settingsReadFailures -= 1;
+              return Promise.reject(new Error("Settings storage unavailable."));
+            }
+            return Promise.resolve({ enabled: 1, settings: JSON.stringify(currentSettings) } as T);
+          }
           if (query.includes("FROM channels")) return Promise.resolve({ displayName: options.displayName ?? "Lantern Harbor" } as T);
           return Promise.resolve(null);
         },
@@ -46,6 +53,7 @@ const makeDatabase = (options: {
     },
     setSettings(value: unknown) { currentSettings = value; },
     setConnection(value: { channelId: string; guildId: string; connectedAt: string; connectedBy: string } | null) { connection = value; },
+    failNextSettingsRead() { settingsReadFailures += 1; },
   };
 };
 
@@ -123,6 +131,7 @@ const createContext = (options: {
     context, values, scheduled, diagnostics, fetcher, postResponses,
     setSettings: (value: unknown) => { database.setSettings(value); },
     setConnection: (value: { channelId: string; guildId: string; connectedAt: string; connectedBy: string } | null) => { database.setConnection(value); },
+    failNextSettingsRead: () => { database.failNextSettingsRead(); },
     onSendingStatusWrite: (hook: () => void) => { sendingStatusWriteHook = hook; },
     takeMutationBarrier: () => { mutationOwner = "fictional-manager-mutation"; },
   };
@@ -332,6 +341,36 @@ describe("Discord go-live announcement alarm", () => {
       latest: { status: "skipped", reason: "settings_changed" },
     });
     expect(harness.scheduled).toHaveLength(1);
+  });
+
+  it("retries a rejected post-claim settings read before posting", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T09:00:00.000Z"));
+    const harness = createContext();
+    let failSettingsRead = true;
+    harness.onSendingStatusWrite(() => {
+      if (!failSettingsRead) return;
+      failSettingsRead = false;
+      harness.failNextSettingsRead();
+    });
+    vi.stubGlobal("fetch", harness.fetcher);
+    const key = await scheduledEvent(harness.context);
+
+    await expect(runAlarm(harness.context, key)).resolves.toBe("retain");
+    expect(postCalls(harness)).toHaveLength(0);
+    expect(await harness.context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY)).toMatchObject({
+      latest: { status: "retrying", retryCount: 1 },
+    });
+    const retryAt = Date.now() + 30_000;
+    expect(harness.scheduled.at(-1)).toEqual({ key, deadline: retryAt });
+
+    vi.setSystemTime(retryAt);
+    await runAlarm(harness.context, key);
+
+    expect(postCalls(harness)).toHaveLength(1);
+    expect(await harness.context.storage.get(DISCORD_ANNOUNCEMENT_STATUS_KEY)).toMatchObject({
+      latest: { status: "sent" },
+    });
   });
 
   it("does not post a scheduled announcement after the server connection changes", async () => {
