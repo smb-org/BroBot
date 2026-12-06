@@ -1,8 +1,9 @@
 import { createCipheriv, createHash, createHmac, randomBytes } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+import { splitSqlStatements } from "./split-sql";
 
 interface TestKeyRing {
   active: { id: string; key: string };
@@ -26,11 +27,8 @@ process.env.E2E_WORKER_PERSIST = e2eWorkerPersist;
 export const e2eOverlayToken = testKey(7);
 export const e2eChannelId = "channel-e2e";
 const e2eOverlayId = "overlay-e2e";
-const e2eMigrationCount = readdirSync(new URL("../../migrations/", import.meta.url))
-  .filter((fileName) => fileName.endsWith(".sql")).length;
-const e2eMigrationRunLimit = e2eMigrationCount + 1;
-const e2eMigrationOutputLimit = Math.max(8 * 1024 * 1024, e2eMigrationCount ** 2 * 1024);
 export const e2eWorkerEnvironment: Record<string, string> = {
+  E2E_SQL_TOKEN: "e2e-sql-token-for-local-worker",
   TWITCH_CLIENT_ID: "e2e-twitch-client-id",
   TWITCH_CLIENT_SECRET: "e2e-twitch-client-secret",
   TWITCH_EVENTSUB_SECRET: keyRing("e2e-eventsub", 3),
@@ -48,6 +46,30 @@ export const e2eWorkerEnvironment: Record<string, string> = {
   SPOTIFY_API_BASE: `http://127.0.0.1:${e2eSpotifyMockPort}/v1`,
   SPOTIFY_ACCOUNTS_BASE: `http://127.0.0.1:${e2eSpotifyMockPort}`,
   TWITCH_API_BASE: `http://127.0.0.1:${e2eSpotifyMockPort}`,
+};
+
+export const executeE2ESql = async (
+  sql: string,
+  failureMessage = "E2E database setup failed.",
+): Promise<void> => {
+  let response: Response;
+  try {
+    response = await fetch(`${e2eWorkerOrigin}/api/__e2e/sql`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-E2E-SQL-Token": e2eWorkerEnvironment.E2E_SQL_TOKEN ?? "",
+      },
+      body: JSON.stringify({ statements: splitSqlStatements(sql) }),
+    });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${failureMessage}\n${message}`, { cause: error });
+  }
+  const responseBody = await response.text();
+  if (!response.ok) {
+    throw new Error(`${failureMessage}\n${responseBody || `Worker returned HTTP ${String(response.status)}`}`);
+  }
 };
 
 interface SeededE2EOverlay {
@@ -95,7 +117,7 @@ export const createE2ESessionCredentials = (): { cookie: string; csrfToken: stri
   return { cookie, csrfToken };
 };
 
-export const seedE2EOverlay = (channelId = e2eChannelId): SeededE2EOverlay => {
+export const seedE2EOverlay = async (channelId = e2eChannelId): Promise<SeededE2EOverlay> => {
   const overlayId = channelId === e2eChannelId ? e2eOverlayId : `overlay-${channelId}`;
   const channelLogin = channelId === e2eChannelId ? "kanal-e2e" :
     `e2e${channelId.slice(-12).replaceAll(/[^a-z0-9]/giu, "").toLowerCase()}`;
@@ -135,47 +157,16 @@ export const seedE2EOverlay = (channelId = e2eChannelId): SeededE2EOverlay => {
       VALUES ('token-e2e-${channelId}', '${channelId}', '${tokenHash}', NULL, '${createdAt}', NULL, NULL,
         NULL, '${overlayId}', 'Playwright E2E', NULL);
   `;
-  const wrangler = (arguments_: string[]): void => {
-    const result = spawnSync("./node_modules/.bin/wrangler", arguments_, {
-      encoding: "utf8",
-      env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-    });
-    if (result.status !== 0) {
-      throw new Error(`Wrangler e2e database setup failed.\n${result.stdout}\n${result.stderr}`);
-    }
-  };
-  const applyMigrations = (): void => {
-    let lastOutput = "";
-    for (let run = 1; run <= e2eMigrationRunLimit; run += 1) {
-      const result = spawnSync("./node_modules/.bin/wrangler", [
-        "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "migrations", "apply", "DB", "--local",
-        "--persist-to", e2eWorkerPersist,
-      ], {
-        encoding: "utf8",
-        maxBuffer: e2eMigrationOutputLimit,
-        env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1", ...e2eWorkerEnvironment },
-      });
-      const output = `${result.stdout}\n${result.stderr}`;
-      if (result.error || result.status !== 0) {
-        const failure = result.error?.message ?? `Wrangler exited with status ${String(result.status)}`;
-        throw new Error(`Wrangler e2e database migrations failed on run ${String(run)}/${String(e2eMigrationRunLimit)}: ${failure}.\n${output.slice(-4000)}`);
-      }
-      if (output.includes("No migrations to apply!")) return;
-      if (!output.includes("Migrations to be applied:")) {
-        throw new Error(`Wrangler e2e database migrations returned success without reporting pending or completed migrations on run ${String(run)}/${String(e2eMigrationRunLimit)}.\n${output.slice(-4000)}`);
-      }
-      lastOutput = output;
-    }
-    throw new Error(`Wrangler e2e database migrations did not report "No migrations to apply!" after ${String(e2eMigrationRunLimit)} runs for ${String(e2eMigrationCount)} migration files.\n${lastOutput.slice(-4000)}`);
-  };
-  applyMigrations();
-  wrangler(["--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes", "--persist-to", e2eWorkerPersist, "--command", sql]);
+  await executeE2ESql(sql, "E2E database setup failed.");
   return { channelId, overlayId, overlayToken, channelLogin };
 };
 
 /** Seeds a manager, enabled vote modules, one Spotify allowlist slot, and the live now-playing element. */
-export const seedE2ESongRequests = (channelId: string, settings: Readonly<Record<string, unknown>> = {}): SeededE2EOverlay => {
-  const overlay = seedE2EOverlay(channelId);
+export const seedE2ESongRequests = async (
+  channelId: string,
+  settings: Readonly<Record<string, unknown>> = {},
+): Promise<SeededE2EOverlay> => {
+  const overlay = await seedE2EOverlay(channelId);
   const createdAt = new Date().toISOString();
   const settingsJson = JSON.stringify(settings).replaceAll("'", "''");
   const sql = `
@@ -199,20 +190,13 @@ export const seedE2ESongRequests = (channelId: string, settings: Readonly<Record
         'Song requests', '{}', 520, 470, 100, 11, 1);
     UPDATE overlays SET revision = revision + 1, updated_at = '${createdAt}' WHERE overlay_id = '${overlay.overlayId}';
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) throw new Error(`Song request e2e setup failed.\n${result.stdout}\n${result.stderr}`);
+  await executeE2ESql(sql, "Song request e2e setup failed.");
   return overlay;
 };
 
 /** Seeds a manager channel with the Discord module available on its module page. */
-export const seedE2EDiscordServer = (channelId: string): void => {
-  seedE2EOverlay(channelId);
+export const seedE2EDiscordServer = async (channelId: string): Promise<void> => {
+  await seedE2EOverlay(channelId);
   const createdAt = new Date().toISOString();
   const accessToken = encryptJson({ token: "fictional-twitch-access-token" }, e2eWorkerEnvironment.TOKEN_ENCRYPTION_KEYS ?? "");
   const refreshToken = encryptJson({ token: "fictional-twitch-refresh-token" }, e2eWorkerEnvironment.TOKEN_ENCRYPTION_KEYS ?? "");
@@ -238,18 +222,11 @@ export const seedE2EDiscordServer = (channelId: string): void => {
       VALUES (1, 'bot-e2e', 'brobot-e2e', '[]', 'test-access', 'test-refresh', '2099-01-01T00:00:00.000Z', '${createdAt}', '${createdAt}');
     INSERT OR REPLACE INTO bot_identity_status (id, status, reason, updated_at)
       VALUES (1, 'connected', NULL, '${createdAt}');`;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) throw new Error(`Discord server e2e setup failed.\n${result.stdout}\n${result.stderr}`);
+  await executeE2ESql(sql, "Discord server e2e setup failed.");
 };
 
 /** Adds a page of fictional requests to a seeded channel for request-list E2E coverage. */
-export const seedE2ESongRequestPages = (channelId: string, openRequestCount: number): void => {
+export const seedE2ESongRequestPages = async (channelId: string, openRequestCount: number): Promise<void> => {
   const createdAt = new Date();
   const roundId = `stream-requests-page-${channelId}`;
   const sqlString = (value: string): string => `'${value.replaceAll("'", "''")}'`;
@@ -269,22 +246,15 @@ export const seedE2ESongRequestPages = (channelId: string, openRequestCount: num
     id, channel_id, source, track_id, track_uri, title, artists_json, duration_ms, explicit, cover_url, spotify_url,
     state, operation_id, stream_id, round_id, request_type, charged_amount, created_at, updated_at
   ) VALUES ${values};`;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) throw new Error(`Song request page fixture setup failed.\n${result.stdout}\n${result.stderr}`);
+  await executeE2ESql(sql, "Song request page fixture setup failed.");
 };
 
 /** Seeds an automatic channel-points reward provider and a valid broadcaster token for lifecycle calls. */
-export const seedE2EChannelPointsSongRequests = (
+export const seedE2EChannelPointsSongRequests = async (
   channelId: string,
   settings: Readonly<Record<string, unknown>> = {},
-): SeededE2EOverlay => {
-  const overlay = seedE2ESongRequests(channelId, settings);
+): Promise<SeededE2EOverlay> => {
+  const overlay = await seedE2ESongRequests(channelId, settings);
   const createdAt = new Date().toISOString();
   const accessToken = encryptJson({ token: "fictional-twitch-access-token" }, e2eWorkerEnvironment.TOKEN_ENCRYPTION_KEYS ?? "");
   const refreshToken = encryptJson({ token: "fictional-twitch-refresh-token" }, e2eWorkerEnvironment.TOKEN_ENCRYPTION_KEYS ?? "");
@@ -305,20 +275,13 @@ export const seedE2EChannelPointsSongRequests = (
         'Enter a track', 500, NULL, 1, NULL, NULL, NULL, 'song_requests', 'request-song', '{}',
         'auto', 1, 'active', '${createdAt}', '${createdAt}');
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) throw new Error(`Channel-points song request setup failed.\n${result.stdout}\n${result.stderr}`);
+  await executeE2ESql(sql, "Channel-points song request setup failed.");
   return overlay;
 };
 
 /** Seeds one real statistics word counter in the worker-backed overlay sandbox. */
-export const seedE2EWordCounterOverlay = (channelId = e2eChannelId): SeededE2EOverlay => {
-  const overlay = seedE2EOverlay(channelId);
+export const seedE2EWordCounterOverlay = async (channelId = e2eChannelId): Promise<SeededE2EOverlay> => {
+  const overlay = await seedE2EOverlay(channelId);
   const now = new Date().toISOString();
   const sql = `
     INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision)
@@ -330,22 +293,13 @@ export const seedE2EWordCounterOverlay = (channelId = e2eChannelId): SeededE2EOv
         'Fak', '{"word":"fak","label":"Fak","show":"both"}', 520, 340, 100, 10, 1);
     UPDATE overlays SET revision = revision + 1, updated_at = '${now}' WHERE overlay_id = '${overlay.overlayId}';
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Word counter e2e setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Word counter e2e setup failed.");
   return overlay;
 };
 
 /** Seeds one real statistics word ranking in the worker-backed overlay sandbox. */
-export const seedE2EWordRankingOverlay = (channelId = e2eChannelId): SeededE2EOverlay => {
-  const overlay = seedE2EOverlay(channelId);
+export const seedE2EWordRankingOverlay = async (channelId = e2eChannelId): Promise<SeededE2EOverlay> => {
+  const overlay = await seedE2EOverlay(channelId);
   const now = new Date().toISOString();
   const sql = `
     INSERT INTO channel_modules (channel_id, module_id, enabled, settings, revision)
@@ -357,22 +311,13 @@ export const seedE2EWordRankingOverlay = (channelId = e2eChannelId): SeededE2EOv
         'Top words', '{"scope":"stream","count":3,"bars":true}', 520, 340, 100, 10, 1);
     UPDATE overlays SET revision = revision + 1, updated_at = '${now}' WHERE overlay_id = '${overlay.overlayId}';
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Word ranking e2e setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Word ranking e2e setup failed.");
   return overlay;
 };
 
 /** Seeds one real alert element, media asset, and channel-points reward for the worker-backed alert flow. */
-export const seedE2EOverlayAlert = (imageBytes: Uint8Array, soundBytes: Uint8Array): void => {
-  seedE2EOverlay();
+export const seedE2EOverlayAlert = async (imageBytes: Uint8Array, soundBytes: Uint8Array): Promise<void> => {
+  await seedE2EOverlay();
   const createdAt = new Date().toISOString();
   const png = Buffer.from(imageBytes);
   const wav = Buffer.from(soundBytes);
@@ -401,20 +346,11 @@ export const seedE2EOverlayAlert = (imageBytes: Uint8Array, soundBytes: Uint8Arr
         '{"imageAssetId":"image-alert-e2e","soundAssetId":"sound-alert-e2e","text":"{user}: {input}","durationSeconds":15,"volumePercent":0}',
         'auto', 1, 'active', '${createdAt}', '${createdAt}');
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Overlay alert e2e setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Overlay alert e2e setup failed.");
 };
 
-export const seedE2ETestArea = (channelId = e2eChannelId): void => {
-  seedE2EOverlay(channelId);
+export const seedE2ETestArea = async (channelId = e2eChannelId): Promise<void> => {
+  await seedE2EOverlay(channelId);
   const createdAt = new Date().toISOString();
   const sql = `
     INSERT INTO channel_modules (channel_id, module_id, enabled, settings)
@@ -424,20 +360,11 @@ export const seedE2ETestArea = (channelId = e2eChannelId): void => {
     INSERT INTO text_command_aliases (channel_id, alias, command_name)
       VALUES ('${channelId}', 'dc', 'discord');
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Wrangler test area setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Test area setup failed.");
 };
 
-export const seedE2EStatisticsStreams = (channelId = e2eChannelId): void => {
-  seedE2EOverlay(channelId);
+export const seedE2EStatisticsStreams = async (channelId = e2eChannelId): Promise<void> => {
+  await seedE2EOverlay(channelId);
   const streamId = "e2e-stream-574";
   const firstWindow = Math.floor((Date.now() - 15 * 60_000) / 300_000) * 300_000;
   const windowStart = (offset: number): string => new Date(firstWindow + offset).toISOString();
@@ -474,20 +401,11 @@ export const seedE2EStatisticsStreams = (channelId = e2eChannelId): void => {
       ('${channelId}', 'e2e-belabox-stream', ${String(startMillis)}, 4000, 6000, 5400, 5000, 40, 0, 6),
       ('${channelId}', 'e2e-belabox-stream', ${String(startMillis + 300_000)}, 4100, 6100, 5500, 5100, 42, 1, 6);
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Statistics streams e2e setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Statistics streams e2e setup failed.");
 };
 
-export const seedE2EStatisticsWords = (channelId = e2eChannelId): void => {
-  seedE2EStatisticsStreams(channelId);
+export const seedE2EStatisticsWords = async (channelId = e2eChannelId): Promise<void> => {
+  await seedE2EStatisticsStreams(channelId);
   const observedAt = new Date().toISOString();
   const sql = `
     INSERT OR REPLACE INTO channel_word_frequency_baseline (channel_id, word, total_count, last_seen_at)
@@ -496,14 +414,5 @@ export const seedE2EStatisticsWords = (channelId = e2eChannelId): void => {
       ('${channelId}', 'hallway', 12, '${observedAt}'),
       ('${channelId}', 'lol', 10, '${observedAt}');
   `;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) {
-    throw new Error(`Statistics words e2e setup failed.\n${result.stdout}\n${result.stderr}`);
-  }
+  await executeE2ESql(sql, "Statistics words e2e setup failed.");
 };

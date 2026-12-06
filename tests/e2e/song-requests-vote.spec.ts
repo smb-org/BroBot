@@ -16,7 +16,7 @@ const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 
 test("keeps live requests and settings on separate module pages", async ({ page }) => {
   const channelId = `channel-song-pages-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  seedE2ESongRequests(channelId);
+  await seedE2ESongRequests(channelId);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     { name: "__Host-brobot_session", value: credentials.cookie, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
@@ -52,7 +52,7 @@ test("keeps live requests and settings on separate module pages", async ({ page 
 test("connects mocked Spotify, votes on three tracks, and shows the winner as now playing", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = `channel-song-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const overlay = seedE2ESongRequests(channelId);
+  const overlay = await seedE2ESongRequests(channelId);
   await page.request.post(`http://127.0.0.1:${e2eSpotifyMockPort}/__test/reset`);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
@@ -177,7 +177,7 @@ test("connects mocked Spotify, votes on three tracks, and shows the winner as no
 test("starts a skip vote with !skip, counts yes votes, and advances mocked Spotify", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = `channel-skip-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const overlay = seedE2ESongRequests(channelId, {
+  const overlay = await seedE2ESongRequests(channelId, {
     paymentMode: "free",
     freeRoleThreshold: "everyone",
     skipVote: { enabled: true, threshold: 2, cooldownSeconds: 120 },

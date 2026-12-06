@@ -50,7 +50,7 @@ const decodeHex = (value: string): Uint8Array => {
 };
 
 /** Compares byte sequences of equal length without breaking off at the first difference. */
-const constantTimeEqual = (left: Uint8Array, right: Uint8Array): boolean => {
+export const constantTimeEqual = (left: Uint8Array, right: Uint8Array): boolean => {
   const length = Math.max(left.byteLength, right.byteLength);
   let difference = left.byteLength ^ right.byteLength;
   for (let index = 0; index < length; index += 1) {

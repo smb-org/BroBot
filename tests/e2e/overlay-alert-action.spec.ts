@@ -73,7 +73,7 @@ const createSilentWav = (): Buffer => {
 
 test("a channel-points redemption shows its seeded alert in the connected overlay", async ({ page }) => {
   test.setTimeout(60_000);
-  seedE2EOverlayAlert(createTwoByTwoPng(), createSilentWav());
+  await seedE2EOverlayAlert(createTwoByTwoPng(), createSilentWav());
 
   await page.addInitScript(() => {
     const trackedWindow = window as Window & { __cspViolations?: string[] };

@@ -36,7 +36,7 @@ const signIn = async (page: Page): Promise<void> => {
 };
 
 test("hides words from a dialog behind the header button and restores them", async ({ page }) => {
-  seedE2EStatisticsWords();
+  await seedE2EStatisticsWords();
   await signIn(page);
   await page.goto(`${e2eWorkerOrigin}/channels/${e2eChannelId}/modules/statistics`);
   await page.getByRole("link", { name: /^Words/iu }).click();
@@ -64,7 +64,7 @@ test("hides words from a dialog behind the header button and restores them", asy
 });
 
 test("opens the channel word list, hides fillers, and searches the seeded words", async ({ page }) => {
-  seedE2EStatisticsWords();
+  await seedE2EStatisticsWords();
   await signIn(page);
 
   await page.goto(`${e2eWorkerOrigin}/channels/${e2eChannelId}/modules/statistics`);

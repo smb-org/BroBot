@@ -17,7 +17,7 @@ const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 test("creates a soundtrack chapter and starts a vote from its pool in the cockpit", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = `channel-chapter-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const overlay = seedE2ESongRequests(channelId);
+  const overlay = await seedE2ESongRequests(channelId);
   const spotifyMockOrigin = `http://127.0.0.1:${e2eSpotifyMockPort}`;
   await page.request.post(`${spotifyMockOrigin}/__test/reset`);
   const credentials = createE2ESessionCredentials();

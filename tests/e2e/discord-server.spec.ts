@@ -17,7 +17,7 @@ const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 test("connects a Discord server, saves a VIP role mapping, reloads it, then disconnects", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = "discord-server-e2e-channel";
-  seedE2EDiscordServer(channelId);
+  await seedE2EDiscordServer(channelId);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     { name: "__Host-brobot_session", value: credentials.cookie, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
@@ -59,7 +59,7 @@ test("connects a Discord server, saves a VIP role mapping, reloads it, then disc
 test("saves go-live announcement settings using text channels from the Discord mock", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = "discord-announcement-settings-e2e";
-  seedE2EDiscordServer(channelId);
+  await seedE2EDiscordServer(channelId);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     { name: "__Host-brobot_session", value: credentials.cookie, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
@@ -102,7 +102,7 @@ test("saves go-live announcement settings using text channels from the Discord m
 test("links a ranked viewer, reconciles the role, and shows the channel status", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = "discord-reconcile-e2e-ranked";
-  seedE2EDiscordServer(channelId);
+  await seedE2EDiscordServer(channelId);
   await page.request.post(`http://127.0.0.1:${e2eDiscordMockPort}/__test/reset`);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([

@@ -19,7 +19,7 @@ const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 test("!sr supports moderated approval and rejection, then automatic submission", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = `channel-sr-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  const overlay = seedE2ESongRequests(channelId, { mode: "moderated", paymentMode: "free", freeRoleThreshold: "everyone" });
+  const overlay = await seedE2ESongRequests(channelId, { mode: "moderated", paymentMode: "free", freeRoleThreshold: "everyone" });
   await page.request.post(`http://127.0.0.1:${e2eSpotifyMockPort}/__test/reset`);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
@@ -147,8 +147,8 @@ test("!sr supports moderated approval and rejection, then automatic submission",
 test("request list pages and filters more than twenty requests", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = `channel-sr-pages-${randomUUID().replaceAll("-", "").slice(0, 10)}`;
-  seedE2ESongRequests(channelId);
-  seedE2ESongRequestPages(channelId, 21);
+  await seedE2ESongRequests(channelId);
+  await seedE2ESongRequestPages(channelId, 21);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     { name: "__Host-brobot_session", value: credentials.cookie, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
@@ -177,7 +177,7 @@ test("channel-point song redemptions stay in the moderated queue and resolve on 
   test.setTimeout(90_000);
   const channelId = `channel-cp-sr-${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const rewardId = `reward-twitch-${channelId}`;
-  const overlay = seedE2EChannelPointsSongRequests(channelId, {
+  const overlay = await seedE2EChannelPointsSongRequests(channelId, {
     mode: "moderated", paymentMode: "free", freeRoleThreshold: "everyone",
   });
   const mockOrigin = `http://127.0.0.1:${e2eSpotifyMockPort}`;
