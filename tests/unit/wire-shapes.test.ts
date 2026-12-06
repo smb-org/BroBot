@@ -381,7 +381,13 @@ const realtimeForms = {
 };
 
 const expectedModuleSettings = {
-  discord: { chatHintEnabled: true },
+  discord: {
+    chatHintEnabled: true,
+    announcementEnabled: false,
+    announcementChannelId: null,
+    announcementPingRoleId: null,
+    announcementText: "Wir sind live mit {title} – {game}! Schau vorbei: {discord.stream_url}",
+  },
   duel: duelSettingsForLanguage("de"),
   heist: heistSettingsForLanguage("de"),
   overlay_alerts: {},

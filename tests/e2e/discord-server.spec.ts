@@ -56,6 +56,49 @@ test("connects a Discord server, saves a VIP role mapping, reloads it, then disc
   await expect(page.getByRole("button", { name: "Connect Discord server" })).toBeVisible();
 });
 
+test("saves go-live announcement settings using text channels from the Discord mock", async ({ page }) => {
+  test.setTimeout(90_000);
+  const channelId = "discord-announcement-settings-e2e";
+  seedE2EDiscordServer(channelId);
+  const credentials = createE2ESessionCredentials();
+  await page.context().addCookies([
+    { name: "__Host-brobot_session", value: credentials.cookie, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
+    { name: "__Host-brobot_csrf", value: credentials.csrfToken, domain: localWorkerHost, path: "/", secure: true, httpOnly: true, sameSite: "Lax" },
+  ]);
+
+  await page.goto(`${e2eWorkerOrigin}/channels/${channelId}/modules/discord`);
+  await page.getByRole("button", { name: "Connect Discord server" }).click();
+  await expect(page.locator(".discord-server-panel__status")).toContainText("Discord server connected");
+
+  const announcement = page.locator(".ui-section").filter({ has: page.getByRole("heading", { name: "Go-live announcement" }) });
+  await announcement.getByRole("switch", { name: "Send a go-live announcement" }).click();
+  const channelPicker = announcement.getByRole("combobox", { name: "Text channel" });
+  await channelPicker.click();
+  await expect(page.getByRole("option", { name: "live-announcements" })).toBeVisible();
+  await page.getByRole("option", { name: "live-announcements" }).click();
+  const rolePicker = announcement.getByRole("combobox", { name: "Mention role" });
+  await rolePicker.click();
+  await page.getByRole("option", { name: "VIP" }).click();
+  await announcement.getByLabel("Message").fill("We're live: {title} at {discord.stream_url}");
+  await announcement.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(announcement.getByText("Go-live announcement saved.")).toBeVisible();
+
+  const saved = await page.evaluate(async (path: string) => {
+    const response = await fetch(path, { credentials: "same-origin" });
+    const body: unknown = await response.json();
+    return { status: response.status, body };
+  }, `/api/channels/${channelId}/modules/discord/settings`);
+  expect(saved.status).toBe(200);
+  expect(saved.body).toMatchObject({
+    settings: {
+      announcementEnabled: true,
+      announcementChannelId: "990000000000000151",
+      announcementPingRoleId: "990000000000000102",
+      announcementText: "We're live: {title} at {discord.stream_url}",
+    },
+  });
+});
+
 test("links a ranked viewer, reconciles the role, and shows the channel status", async ({ page }) => {
   test.setTimeout(90_000);
   const channelId = "discord-reconcile-e2e-ranked";

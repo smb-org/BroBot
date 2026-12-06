@@ -924,6 +924,15 @@ moduleRouter.get("/api/channels/:channelId/modules/:moduleId/settings", async (c
       ...(storedSettings.overlayCardText === undefined ? { overlayCardText: localizedDefaults.overlayCardText } : {}),
       ...(storedSettings.breakOverCardText === undefined ? { breakOverCardText: localizedDefaults.breakOverCardText } : {}),
     };
+  } else if (module.id === "discord" && typeof rawSettings === "object" && rawSettings !== null && !Array.isArray(rawSettings)) {
+    const storedSettings = rawSettings as Record<string, unknown>;
+    const localizedDefaults = typeof defaults === "object" && defaults !== null
+      ? defaults as Record<string, unknown>
+      : {};
+    settingsInput = {
+      ...storedSettings,
+      ...(storedSettings.announcementText === undefined ? { announcementText: localizedDefaults.announcementText } : {}),
+    };
   }
   const settings = (module.settingsReadSchema ?? module.settingsSchema).safeParse(settingsInput);
   if (!settings.success) return context.json({ error: "module_settings_invalid" }, 500);

@@ -2,12 +2,22 @@ import type { z } from "zod";
 
 import type { DryRunEntryReport } from "../../contracts/dry-run";
 import type { BotModule, ModuleAlarmContext, ModuleDryRunContext, ModuleEvent, ModuleExecutionContext, ModuleResult } from "../contract";
-import { DISCORD_COMMAND, DISCORD_LINK_PAGE_PATH, DISCORD_MODULE_ID, discordSettingsSchema } from "./contracts";
+import {
+  DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS,
+  DISCORD_COMMAND,
+  DISCORD_LINK_PAGE_PATH,
+  DISCORD_MODULE_ID,
+  discordAnnouncementVariableGroupLabels,
+  discordSettingsForLanguage,
+  discordSettingsSchema,
+} from "./contracts";
 import { isDiscordConfigured } from "./adapters/discord";
 import { discordCatalog } from "./locale";
 import { getDiscordLinkByTwitchUserId, getDiscordServerConnection } from "./repository";
 import { discordReconcileAlarm } from "./reconcile";
 import { discordServerRoutes } from "./routes";
+import { handleDiscordAnnouncementAlarm, scheduleDiscordAnnouncement } from "./announcement";
+import { settingsVariableReferences } from "../contract";
 
 const settingsSchema = discordSettingsSchema;
 
@@ -62,6 +72,10 @@ const eventUserId = (event: ModuleEvent): string | null => {
 const handleDiscordEvent = async (event: ModuleEvent<z.output<typeof settingsSchema>>, context: ModuleExecutionContext): Promise<ModuleResult> => {
   const command = processDiscordMessage(event, context);
   if (command.actions.length > 0 || event.subscriptionType === "channel.chat.message") return command;
+  if (event.subscriptionType === "stream.online") {
+    await scheduleDiscordAnnouncement(event, context);
+    return { actions: [], diagnostics: [] };
+  }
   if (event.subscriptionType !== "channel.vip.add" && event.subscriptionType !== "channel.moderator.add") {
     return { actions: [], diagnostics: [] };
   }
@@ -109,7 +123,17 @@ export const discordModule: BotModule<typeof settingsSchema> = {
   panelIcon: { paths: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z", "M8 9h8", "M8 13h5"] },
   defaultEnabled: false,
   settingsSchema,
-  defaultSettings: { chatHintEnabled: true },
+  defaultSettings: discordSettingsForLanguage("de"),
+  defaultSettingsForLanguage: discordSettingsForLanguage,
+  templateFields: DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS,
+  templateContext: "event",
+  templateVariableGroup: { label: discordAnnouncementVariableGroupLabels, icon: { paths: ["M12 3v3", "M12 18v3", "M3 12h3", "M18 12h3", "m5.6 5.6 2.1 2.1", "m16.3 16.3 2.1 2.1", "m18.4 5.6-2.1 2.1", "m7.7 16.3-2.1 2.1"] }, order: 75 },
+  variableReferences: settingsVariableReferences("discord", ["announcementText"]),
+  validateSettings: (settings) => settings.announcementEnabled && settings.announcementChannelId === null
+    ? "discord_announcement_channel_required"
+    : settings.announcementEnabled && settings.announcementText.length === 0
+      ? "discord_announcement_message_required"
+      : null,
   consumes: ["twitch_ranks"],
   reconcileAlarmKeys: { twitch_ranks: "reconcile" },
   broadcasterScopeAlternatives: [["channel:read:vips", "channel:manage:vips"], ["moderation:read"]],
@@ -119,7 +143,7 @@ export const discordModule: BotModule<typeof settingsSchema> = {
     description: { de: discordCatalog.de.commandDescription, en: discordCatalog.en.commandDescription },
     minimumChatStatus: "everyone",
   }],
-  eventSubTypes: ["channel.chat.message", "channel.vip.add", "channel.vip.remove", "channel.moderator.add", "channel.moderator.remove"],
+  eventSubTypes: ["channel.chat.message", "channel.vip.add", "channel.vip.remove", "channel.moderator.add", "channel.moderator.remove", "stream.online"],
   dryRunChatMessage: dryRunDiscordMessage,
   handleEvent: handleDiscordEvent,
   alarms: [{
@@ -132,6 +156,10 @@ export const discordModule: BotModule<typeof settingsSchema> = {
     },
     retryDelaysMs: [60_000, 5 * 60_000, 15 * 60_000],
     handle: discordAlarmHandle,
+  }, {
+    key: "announcement",
+    retryDelaysMs: [30_000, 60_000, 5 * 60_000],
+    handle: handleDiscordAnnouncementAlarm,
   }],
   beforeDisable: discordBeforeDisable,
   onActivationChange: async (context, channelId, enabled) => {

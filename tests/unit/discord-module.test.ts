@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ModuleEvent, ModuleExecutionContext } from "../../src/modules/contract";
 import { discordModule, processDiscordMessage } from "../../src/modules/discord";
+import { DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS, discordSettingsForLanguage } from "../../src/modules/discord/contracts";
 import { MODULES } from "../../src/modules/registry";
 import { selectModulesForEvent } from "../../src/worker/dispatch";
 
@@ -43,5 +44,18 @@ describe("Discord module", () => {
     expect(selectModulesForEvent([
       { moduleId: "discord", enabled: true, settings: "{}" },
     ], "channel.chat.message", registry).matches.map(({ module }) => module.id)).toEqual(["discord"]);
+  });
+
+  it("provides localized disabled defaults and the required announcement template variables", () => {
+    for (const language of ["de", "en"] as const) {
+      const defaults = discordSettingsForLanguage(language);
+      expect(defaults.announcementEnabled).toBe(false);
+      expect(defaults.announcementText).toContain("{title}");
+    }
+    expect(DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS.announcementText.map(({ name }) => name)).toEqual([
+      "discord.channel_name",
+      "discord.stream_url",
+    ]);
+    expect(discordModule.eventSubTypes).toContain("stream.online");
   });
 });

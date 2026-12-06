@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ModuleEvent, ModuleExecutionContext } from "../../src/modules/contract";
 import { discordModule } from "../../src/modules/discord";
+import type { DiscordSettings } from "../../src/modules/discord/contracts";
 import {
   claimModuleAlarmSend,
   finishModuleAlarmSend,
@@ -76,7 +77,7 @@ describe("Discord link chat hint", () => {
         subscriptionType,
         payload: { user_id: TWITCH_USER_ID },
         settings: { chatHintEnabled },
-      } as unknown as ModuleEvent<{ chatHintEnabled: boolean }>, {
+      } as unknown as ModuleEvent<DiscordSettings>, {
         DB: DB as unknown as D1Database,
         channelId: CHANNEL_ID,
         environment: environment as unknown as Env,
