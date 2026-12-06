@@ -1,13 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
 
 import { expect, test } from "@playwright/test";
 
 import {
   createE2ESessionCredentials,
-  e2eWorkerEnvironment,
   e2eWorkerOrigin,
-  e2eWorkerPersist,
+  executeE2ESql,
   seedE2ETestArea,
 } from "./worker-fixtures";
 
@@ -15,23 +13,16 @@ test.use({ locale: "de-DE", timezoneId: "Europe/Berlin" });
 
 const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 
-const seedChatVotingModule = (channelId: string): void => {
+const seedChatVotingModule = async (channelId: string): Promise<void> => {
   const sql = `INSERT INTO channel_modules (channel_id, module_id, enabled, settings)
     VALUES ('${channelId}', 'chat_voting', 1, '{"startText":""}');`;
-  const result = spawnSync("./node_modules/.bin/wrangler", [
-    "--cwd", "dist/brobot_local", "--config", "wrangler.json", "d1", "execute", "DB", "--local", "--yes",
-    "--persist-to", e2eWorkerPersist, "--command", sql,
-  ], {
-    encoding: "utf8",
-    env: { ...process.env, CI: "1", ...e2eWorkerEnvironment },
-  });
-  if (result.status !== 0) throw new Error(`Could not seed chat voting for the local Worker.\n${result.stdout}\n${result.stderr}`);
+  await executeE2ESql(sql, "Could not seed chat voting for the local Worker.");
 };
 
 test("counts a seeded open chat vote through the real Worker and shows its ballot effect", async ({ page }) => {
   const channelId = `channel-vote-${randomUUID().replaceAll("-", "").slice(0, 12)}`;
-  seedE2ETestArea(channelId);
-  seedChatVotingModule(channelId);
+  await seedE2ETestArea(channelId);
+  await seedChatVotingModule(channelId);
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     {

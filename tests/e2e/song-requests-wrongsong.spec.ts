@@ -18,7 +18,7 @@ test("!wrongsong withdraws a viewer's channel-point request and cancels its rede
   test.setTimeout(90_000);
   const channelId = `channel-wrongsong-${randomUUID().replaceAll("-", "").slice(0, 10)}`;
   const rewardId = `reward-twitch-${channelId}`;
-  const overlay = seedE2EChannelPointsSongRequests(channelId, {
+  const overlay = await seedE2EChannelPointsSongRequests(channelId, {
     mode: "moderated", paymentMode: "free", freeRoleThreshold: "everyone",
   });
   const mockOrigin = `http://127.0.0.1:${e2eSpotifyMockPort}`;

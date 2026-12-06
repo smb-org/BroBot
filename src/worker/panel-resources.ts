@@ -55,7 +55,7 @@ export const PANEL_RESOURCE_NOTIFIER_COVERAGE = {
     "/ws/channels/:channelId",
     "/ws/overlay",
   ],
-  nonPanelWriteRoutes: ["POST /auth/logout", "POST /api/discord/unlink"],
+  nonPanelWriteRoutes: ["POST /auth/logout", "POST /api/discord/unlink", "POST /api/__e2e/sql"],
   nonPanelAllRoutes: ["ALL /api/*", "ALL /*"],
   eventSubRoute: "/api/twitch/eventsub",
   eventSubHandler: "eventSubRouter notification/revocation finally",

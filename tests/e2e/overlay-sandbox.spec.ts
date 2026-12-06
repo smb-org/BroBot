@@ -119,7 +119,7 @@ test("a sandboxed opaque-origin embed loads bootstrap and applies a realtime upd
 test("a sandboxed embed bootstraps through Worker CORS and receives a real Worker variable update", async ({ page }) => {
   // This integration exercises real Worker storage and WebSocket startup.
   test.setTimeout(60_000);
-  seedE2EOverlay();
+  await seedE2EOverlay();
   const credentials = createE2ESessionCredentials();
   const bootstrapResponseStatuses: number[] = [];
   const bootstrapCorsOrigins: string[] = [];
@@ -183,7 +183,7 @@ test("a sandboxed embed bootstraps through Worker CORS and receives a real Worke
 test("a sandboxed overlay updates its word counter after a real chat message", async ({ page }) => {
   test.setTimeout(60_000);
   const channelId = `channel-e2e-counter-${randomUUID()}`;
-  const overlay = seedE2EWordCounterOverlay(channelId);
+  const overlay = await seedE2EWordCounterOverlay(channelId);
   const connected = new Promise<void>((resolve) => {
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/overlay") return;
@@ -273,7 +273,7 @@ test("a sandboxed overlay updates its word counter after a real chat message", a
 test("a sandboxed word ranking reorders after real chat messages", async ({ page }) => {
   test.setTimeout(60_000);
   const channelId = `channel-e2e-ranking-${randomUUID()}`;
-  const overlay = seedE2EWordRankingOverlay(channelId);
+  const overlay = await seedE2EWordRankingOverlay(channelId);
   const connected = new Promise<void>((resolve) => {
     page.on("websocket", (socket) => {
       if (new URL(socket.url()).pathname !== "/ws/overlay") return;

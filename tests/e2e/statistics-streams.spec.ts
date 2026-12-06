@@ -12,7 +12,7 @@ test.use({ locale: "en-US", timezoneId: "Europe/Berlin" });
 const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 
 test("shows seeded stream history, changes metrics, and links a chart marker to its event", async ({ page }) => {
-  seedE2EStatisticsStreams();
+  await seedE2EStatisticsStreams();
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     {

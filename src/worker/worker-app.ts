@@ -1,5 +1,6 @@
 import { getHealthStatus } from "./config";
 import { app } from "./app-routes";
+import { constantTimeEqual } from "./eventsub";
 
 const overlayContentSecurityPolicy = (publicOrigin: string): string => {
   const publicUrl = new URL(publicOrigin);
@@ -74,6 +75,37 @@ app.get("/healthz", async (context) => {
     },
     health.statusCode,
   );
+});
+
+const encoder = new TextEncoder();
+
+app.post("/api/__e2e/sql", async (context) => {
+  const expectedToken = (context.env as Env & { E2E_SQL_TOKEN?: string }).E2E_SQL_TOKEN;
+  const suppliedToken = context.req.header("X-E2E-SQL-Token");
+  if (expectedToken === undefined || expectedToken.length === 0 || suppliedToken === undefined ||
+      !constantTimeEqual(encoder.encode(expectedToken), encoder.encode(suppliedToken))) {
+    return context.json({ error: "unknown_api_route" }, 404);
+  }
+
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return context.json({ error: "invalid_e2e_sql" }, 400);
+  }
+  const statements = typeof body === "object" && body !== null && "statements" in body ? body.statements : undefined;
+  if (!Array.isArray(statements) || statements.length === 0 ||
+      !statements.every((statement): statement is string => typeof statement === "string" && statement.length > 0)) {
+    return context.json({ error: "invalid_e2e_sql" }, 400);
+  }
+
+  try {
+    await context.env.DB.batch(statements.map((statement) => context.env.DB.prepare(statement)));
+    return context.json({ success: true, count: statements.length });
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    return context.json({ error: `SQL execution failed: ${message}` }, 500);
+  }
 });
 
 // Events reach modules via the EventSub inbound handler and `dispatch.ts`.

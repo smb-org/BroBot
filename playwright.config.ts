@@ -44,8 +44,9 @@ export default defineConfig({
     {
       // Run from the built output so Wrangler serves index.js and resolves
       // assets and migrations relative to dist/brobot_local. A build is
-      // required; `pretest:e2e` supplies it for pnpm run test:e2e.
-      command: `./node_modules/.bin/wrangler --cwd dist/brobot_local --config wrangler.json dev --local --ip 127.0.0.1 --port ${e2eWorkerPort} --inspector-port ${inspectorPort} --persist-to ${shellQuote(e2eWorkerPersist)} --show-interactive-dev-session=false ${workerBindings}`,
+      // required; `pretest:e2e` supplies it for pnpm run test:e2e. Apply
+      // migrations before `wrangler dev` opens the persistent D1 database.
+      command: `CI=1 ./node_modules/.bin/wrangler --cwd dist/brobot_local --config wrangler.json d1 migrations apply DB --local --persist-to ${shellQuote(e2eWorkerPersist)} && ./node_modules/.bin/wrangler --cwd dist/brobot_local --config wrangler.json dev --local --ip 127.0.0.1 --port ${e2eWorkerPort} --inspector-port ${inspectorPort} --persist-to ${shellQuote(e2eWorkerPersist)} --show-interactive-dev-session=false ${workerBindings}`,
       // Port statt Adresse: /healthz meldet bewusst 503, solange Secrets oder
       // Schema fehlen. Playwright wartet auf 2xx und liefe sonst in die
       // Zeitüberschreitung, obwohl der Worker längst antwortet.

@@ -12,7 +12,7 @@ test.use({ locale: "de-DE", timezoneId: "Europe/Berlin" });
 const localWorkerHost = new URL(e2eWorkerOrigin).hostname;
 
 test("runs a seeded text command through the local Worker and renders its real result", async ({ page }) => {
-  seedE2ETestArea();
+  await seedE2ETestArea();
   const credentials = createE2ESessionCredentials();
   await page.context().addCookies([
     {
