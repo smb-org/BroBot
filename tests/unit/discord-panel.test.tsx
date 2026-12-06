@@ -16,6 +16,9 @@ const server = (overrides: Record<string, unknown> = {}) => ({
   guildName: "Amber Harbor",
   roles: [{ id: "990000000000000102", name: "Harbor VIP", position: 3, permissions: "0", managed: false }],
   rolesAvailable: true,
+  channels: [{ id: "990000000000000151", name: "live-announcements", type: 0 }],
+  channelsAvailable: true,
+  announcementStatus: null,
   botHighestRolePosition: 5,
   teardown: false,
   disconnecting: false,
@@ -49,6 +52,7 @@ describe("Discord server panel", () => {
   it("confirms an effective mapping preview before saving it", async () => {
     const fetcher = vi.fn<typeof fetch>((input, init) => {
       const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: null });
       if (url.pathname.endsWith("/server") && (init?.method ?? "GET") === "GET") return json(server());
       if (url.pathname.endsWith("/settings") && (init?.method ?? "GET") === "GET") return json({ settings: { chatHintEnabled: true }, revision: 1 });
       if (url.pathname === "/api/csrf") return json({ token: "csrf-fictional" });
@@ -92,6 +96,7 @@ describe("Discord server panel", () => {
     const writes: Array<{ settings: { chatHintEnabled: boolean }; revision: number }> = [];
     const fetcher = vi.fn<typeof fetch>((input, init) => {
       const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: null });
       if (url.pathname.endsWith("/server")) return json(server());
       if (url.pathname.endsWith("/settings") && (init?.method ?? "GET") === "GET") {
         return writes.length === 0 ? json({ settings: currentSettings, revision: currentRevision }) : json({ error: "status_unavailable" }, 503);
@@ -114,14 +119,15 @@ describe("Discord server panel", () => {
     </QueryClientCapture></DashboardDataProvider>);
 
     const hint = await screen.findByRole("switch", { name: "Offer linking for a new rank" });
+    await waitFor(() => expect(hint).toBeEnabled());
     fireEvent.click(hint);
     const saveButtons = screen.getAllByRole("button", { name: "Save" });
     fireEvent.click(saveButtons.at(-1) as HTMLButtonElement);
 
     expect(await screen.findByText("Chat hint saved.")).toBeInTheDocument();
     expect(hint).not.toBeChecked();
-    expect(captured.client?.getQueryData(moduleQueryKey("fictional-channel", "discord", "settings"))).toEqual({
-      settings: { chatHintEnabled: false },
+    expect(captured.client?.getQueryData(moduleQueryKey("fictional-channel", "discord", "settings"))).toMatchObject({
+      settings: { chatHintEnabled: false, announcementEnabled: false },
       revision: 2,
     });
     fireEvent.click(hint);
@@ -134,11 +140,61 @@ describe("Discord server panel", () => {
     expect(hint).toBeChecked();
   });
 
+  it("shows the selected role mention at the start of the announcement preview", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: null });
+      if (url.pathname.endsWith("/server")) return json(server());
+      if (url.pathname.endsWith("/settings")) return json({ settings: {
+        chatHintEnabled: true,
+        announcementEnabled: true,
+        announcementChannelId: "990000000000000151",
+        announcementPingRoleId: "990000000000000102",
+        announcementText: "{discord.channel_name}",
+      }, revision: 1 });
+      throw new Error(`Unexpected request: ${url.pathname}`);
+    }));
+    renderPanel();
+
+    expect(await screen.findByText("@Harbor VIP Lantern Harbor")).toBeInTheDocument();
+  });
+
+  it("shows terminal Discord announcement failures in the announcement status slot", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: {
+        lastAnnouncement: null,
+        latest: { status: "failed", reason: "permissions_missing", updatedAt: "2026-12-06T09:00:00.000Z" },
+      } });
+      if (url.pathname.endsWith("/settings")) return json({ settings: { chatHintEnabled: true }, revision: 1 });
+      return json(server());
+    }));
+    renderPanel();
+
+    expect(await screen.findByText("BroBot cannot send messages in this text channel.")).toBeInTheDocument();
+  });
+
+  it("shows uncertain Discord delivery as a terminal status", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>((input) => {
+      const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: {
+        lastAnnouncement: null,
+        latest: { status: "uncertain", reason: "delivery_unknown", updatedAt: "2026-12-06T09:00:00.000Z" },
+      } });
+      if (url.pathname.endsWith("/settings")) return json({ settings: { chatHintEnabled: true }, revision: 1 });
+      return json(server());
+    }));
+    renderPanel();
+
+    expect(await screen.findByText("Delivery status is uncertain. Check the channel before trying again.")).toBeInTheDocument();
+  });
+
   it("reloads the fixed status slot after a stale disconnect confirmation", async () => {
     let serverReads = 0;
     let disconnectBody: { guildId: string; connectedAt: string } | null = null;
     const fetcher = vi.fn<typeof fetch>((input, init) => {
       const url = new URL(requestHref(input), window.location.origin);
+      if (url.pathname.endsWith("/announcement-status")) return json({ status: null });
       if (url.pathname.endsWith("/server")) {
         serverReads += 1;
         return json(server(serverReads === 1 ? {} : {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 
 import { refetchModuleQueryData, runModuleQueryWrite, useDashboardQueryClient, useModuleQuery } from "../../../dashboard/data";
 import { dashboardTexts } from "../../../dashboard/locale";
@@ -9,21 +9,30 @@ import {
   SaveStatus,
   Section,
   Select,
+  StatusLed,
   SwitchRow,
+  TemplateTextField,
   notify,
+  panelTemplateOptions,
   registerDashboardNavigationGuard,
   useDraft,
   useDraftGuard,
 } from "../../../dashboard/ui";
 import type { ModulePanelProperties } from "../../contract";
-import type { DiscordRoleMappings } from "../contracts";
+import {
+  DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS,
+  discordSettingsForLanguage,
+  discordSettingsSchema,
+  type DiscordRoleMappings,
+  type DiscordSettings,
+} from "../contracts";
 import { discordCatalog } from "../locale";
 import {
   previewDiscordMappings,
   readDiscordChatHint,
   request,
   readDiscordServer,
-  saveDiscordChatHint,
+  saveDiscordSettings,
   saveDiscordMappings,
   type DiscordMappingPreview,
   type DiscordServerRead,
@@ -55,6 +64,11 @@ interface DiscordCallbackDestination extends DiscordCallbackResult {
 }
 
 type MappingSaveResult = { mappings: DiscordRoleMappings } | { error: string; fixedMessage?: boolean };
+
+const settingsForDraft = (settings: Partial<DiscordSettings> | undefined, language: "de" | "en"): DiscordSettings => {
+  const parsed = discordSettingsSchema.safeParse({ ...discordSettingsForLanguage(language), ...(settings ?? {}) });
+  return parsed.success ? parsed.data : discordSettingsForLanguage(language);
+};
 
 let navigationCallbackDestination: DiscordCallbackDestination | null | undefined;
 let consumedCallbackKey: string | null = null;
@@ -262,29 +276,31 @@ function DiscordChatHintSettings({
   text: DiscordPanelText;
 }): ReactElement {
   const hintQuery = useModuleQuery(channelId, "discord", "settings", (signal) => readDiscordChatHint(channelId, signal));
-  const currentHint = hintQuery.data?.settings.chatHintEnabled ?? server.chatHintEnabled;
+  const activeLanguage = text === discordCatalog.en ? "en" : "de";
+  const currentSettings = useMemo(() => settingsForDraft(hintQuery.data?.settings, activeLanguage), [activeLanguage, hintQuery.data?.settings]);
   const settingsRevision = hintQuery.data?.revision ?? server.hintSettingsRevision;
   const queryClient = useDashboardQueryClient();
-  const draft = useDraft({ chatHintEnabled: currentHint });
+  const draft = useDraft<DiscordSettings>(currentSettings);
   const [saved, setSaved] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
-  const disabled = !canManage || pending || server.teardown || server.disconnecting;
+  const disabled = !canManage || pending || server.teardown || server.disconnecting || hintQuery.data === undefined;
 
   useEffect(() => {
-    if (!draft.dirty) draft.accept({ chatHintEnabled: currentHint });
-  }, [draft.accept, draft.dirty, currentHint]);
+    if (!draft.dirty) draft.accept(currentSettings);
+  }, [draft.accept, draft.dirty, currentSettings]);
 
   const save = async (): Promise<void> => {
     if (!draft.dirty || disabled) return;
     setSaved(false);
     setSaveError(undefined);
+    const submitted = { ...currentSettings, chatHintEnabled: draft.value.chatHintEnabled };
     try {
       const result = await runModuleQueryWrite(
         queryClient,
         channelId,
         "discord",
         "settings",
-        (revision) => saveDiscordChatHint(channelId, draft.value.chatHintEnabled, revision ?? settingsRevision),
+        (revision) => saveDiscordSettings(channelId, submitted, revision ?? settingsRevision),
         {
           baselineRevision: settingsRevision,
           updateCache: (_current, savedSettings) => savedSettings,
@@ -305,7 +321,7 @@ function DiscordChatHintSettings({
       checked={draft.value.chatHintEnabled}
       disabled={disabled}
       pending={pending}
-      onChange={(chatHintEnabled) => { setSaved(false); setSaveError(undefined); draft.setValue({ chatHintEnabled }); }}
+      onChange={(chatHintEnabled) => { setSaved(false); setSaveError(undefined); draft.setValue((current) => ({ ...current, chatHintEnabled })); }}
     />
     <SaveStatus
       persistent
@@ -320,6 +336,240 @@ function DiscordChatHintSettings({
       pendingLabel={text.save}
       onSave={() => { void save(); }}
       onDiscard={() => { draft.reset(); setSaved(false); setSaveError(undefined); }}
+    />
+  </Section>;
+}
+
+function DiscordAnnouncementSettings({
+  channelId, server, canManage, pending, text, navigationLabels, onUserAction,
+}: {
+  channelId: string;
+  server: DiscordServerRead;
+  canManage: boolean;
+  pending: boolean;
+  text: DiscordPanelText;
+  navigationLabels: NavigationLabels;
+  onUserAction: () => void;
+}): ReactElement {
+  const activeLanguage = text === discordCatalog.en ? "en" : "de";
+  const settingsQuery = useModuleQuery(channelId, "discord", "settings", (signal) => readDiscordChatHint(channelId, signal));
+  const currentSettings = useMemo(() => settingsForDraft(settingsQuery.data?.settings, activeLanguage), [activeLanguage, settingsQuery.data?.settings]);
+  const settingsRevision = settingsQuery.data?.revision ?? server.hintSettingsRevision;
+  const queryClient = useDashboardQueryClient();
+  const draft = useDraft<DiscordSettings>(currentSettings);
+  const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | undefined>();
+  const [saving, setSaving] = useState(false);
+  const connected = server.connection !== null && server.state !== "bot_removed";
+  const savingBlocked = !canManage || pending || saving || server.teardown || server.disconnecting || settingsQuery.data === undefined;
+  const controlsDisabled = savingBlocked || !connected;
+  const toggleDisabled = savingBlocked || (!connected && !draft.value.announcementEnabled);
+  const saveDisabled = savingBlocked || (!connected && draft.value.announcementEnabled);
+  const variables = panelTemplateOptions("event", DISCORD_ANNOUNCEMENT_TEMPLATE_FIELDS.announcementText, [], activeLanguage);
+  const previewValues: Readonly<Record<string, string>> = {
+    title: text.announcementPreviewTitle,
+    game: "Stardew Valley",
+    "discord.channel_name": text.announcementPreviewChannel,
+    "discord.stream_url": "https://twitch.tv/lanternharbor",
+  };
+
+  useEffect(() => {
+    if (!draft.dirty) draft.accept(currentSettings);
+  }, [currentSettings, draft.accept, draft.dirty]);
+
+  const save = async (): Promise<string | null> => {
+    onUserAction();
+    if (!draft.dirty) return null;
+    const parsed = discordSettingsSchema.safeParse(draft.value);
+    if (!parsed.success) {
+      setSaveError(text.announcementSaveError);
+      return text.announcementSaveError;
+    }
+    if (parsed.data.announcementEnabled && parsed.data.announcementChannelId === null) {
+      setSaveError(text.announcementChannelRequired);
+      return text.announcementChannelRequired;
+    }
+    if (savingBlocked || (!connected && parsed.data.announcementEnabled)) return text.announcementSaveError;
+    const submitted = {
+      ...currentSettings,
+      announcementEnabled: parsed.data.announcementEnabled,
+      announcementChannelId: parsed.data.announcementChannelId,
+      announcementPingRoleId: parsed.data.announcementPingRoleId,
+      announcementText: parsed.data.announcementText,
+    };
+    setSaved(false);
+    setSaveError(undefined);
+    setSaving(true);
+    try {
+      const result = await runModuleQueryWrite(
+        queryClient,
+        channelId,
+        "discord",
+        "settings",
+        (revision) => saveDiscordSettings(channelId, submitted, revision ?? settingsRevision),
+        { baselineRevision: settingsRevision, updateCache: (_current, savedSettings) => savedSettings },
+      );
+      draft.accept(result.settings);
+      setSaved(true);
+      notify({ tone: "success", message: text.announcementSaved });
+      return null;
+    } catch (error: unknown) {
+      const code = error instanceof Error ? error.message : "";
+      setSaveError(code === "discord_announcement_channel_required" ? text.announcementChannelRequired : text.announcementSaveError);
+      return code === "discord_announcement_channel_required" ? text.announcementChannelRequired : text.announcementSaveError;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const discard = (): void => {
+    onUserAction();
+    draft.reset();
+    setSaved(false);
+    setSaveError(undefined);
+  };
+  const guard = useDraftGuard(draft.dirty, save, discard);
+  useEffect(() => registerDashboardNavigationGuard(guard.guardSwitch), [guard.guardSwitch]);
+  const channels = server.channels;
+  const channelOptions = [
+    { value: "", label: text.selectAnnouncementChannel },
+    ...channels.map((entry) => ({ value: entry.id, label: `${entry.name}${entry.type === 5 ? " · Announcement" : ""}` })),
+  ];
+  if (draft.value.announcementChannelId !== null && !channels.some(({ id }) => id === draft.value.announcementChannelId)) {
+    channelOptions.push({ value: draft.value.announcementChannelId, label: `${text.deletedAnnouncementChannel} (${draft.value.announcementChannelId})` });
+  }
+  const roleOptions = [
+    { value: "", label: text.noRole },
+    ...server.roles.map((role) => ({ value: role.id, label: role.name })),
+  ];
+  if (draft.value.announcementPingRoleId !== null && !server.roles.some(({ id }) => id === draft.value.announcementPingRoleId)) {
+    roleOptions.push({ value: draft.value.announcementPingRoleId, label: `${text.deletedRole} (${draft.value.announcementPingRoleId})` });
+  }
+  const selectedPingRoleName = server.roles.find(({ id }) => id === draft.value.announcementPingRoleId)?.name;
+  const statusQuery = useModuleQuery(channelId, "discord", "announcement-status", (signal) => request<{
+    status: DiscordServerRead["announcementStatus"];
+  }>(channelId, "server/announcement-status", "GET", undefined, signal), {
+    refetchInterval: currentSettings.announcementEnabled ? 15_000 : false,
+  });
+  const announcementStatus = statusQuery.data === undefined ? server.announcementStatus : statusQuery.data.status;
+  const latest = announcementStatus?.latest;
+  const statusText = latest?.status === "uncertain" ? text.announcementStatusUncertain
+    : latest?.status === "failed"
+      ? latest.reason === "permissions_missing" ? text.announcementStatusPermissions
+        : latest.reason === "channel_missing" ? text.announcementStatusChannel
+          : latest.reason === "role_missing" ? text.announcementStatusRole : text.announcementStatusFailed
+      : latest?.status === "retrying" ? text.announcementStatusRetrying
+        : latest?.status === "sending" ? text.announcementStatusSending
+          : latest?.status === "sent" ? text.announcementStatusSent
+            : latest?.reason === "cooldown" ? text.announcementStatusCooldown
+              : latest?.reason === "settings_changed" ? text.announcementStatusSettingsChanged : text.announcementStatusIdle;
+  const statusState: "error" | "warn" | "ok" | "off" = latest?.status === "failed" || latest?.status === "uncertain" ? "error" : latest?.status === "retrying" ? "warn"
+    : latest?.status === "sent" ? "ok" : "off";
+  const preview = (template: string): string => {
+    const rendered = template.replace(/\{([^{}]+)\}/gu, (_match, name: string) => previewValues[name] ?? "");
+    return selectedPingRoleName === undefined ? rendered : `@${selectedPingRoleName} ${rendered}`;
+  };
+
+  return <Section title={text.announcementSection} className="discord-announcement">
+    <SwitchRow
+      label={text.announcementEnabled}
+      description={text.announcementDescription}
+      checked={draft.value.announcementEnabled}
+      disabled={toggleDisabled}
+      pending={pending || saving}
+      onChange={(announcementEnabled) => {
+        onUserAction();
+        setSaved(false);
+        setSaveError(undefined);
+        draft.setValue((current) => ({ ...current, announcementEnabled }));
+      }}
+    />
+    <div className="discord-announcement__fields">
+      <Select
+        label={text.announcementChannel}
+        value={draft.value.announcementChannelId ?? ""}
+        onChange={(value) => {
+          onUserAction();
+          setSaved(false);
+          setSaveError(undefined);
+          draft.setValue((current) => ({ ...current, announcementChannelId: value }));
+        }}
+        options={channelOptions}
+        placeholder={text.selectAnnouncementChannel}
+        disabled={controlsDisabled || !server.channelsAvailable}
+        compact
+        searchable
+      />
+      <Select
+        label={text.announcementPingRole}
+        value={draft.value.announcementPingRoleId ?? ""}
+        onChange={(value) => {
+          onUserAction();
+          setSaved(false);
+          setSaveError(undefined);
+          draft.setValue((current) => ({ ...current, announcementPingRoleId: value }));
+        }}
+        options={roleOptions}
+        placeholder={text.selectRole}
+        disabled={controlsDisabled || !server.rolesAvailable}
+        compact
+        searchable
+      />
+    </div>
+    {!server.channelsAvailable && connected
+      ? <p className="discord-server-panel__warning discord-announcement__warning" role="status">{text.announcementChannelsUnavailable}</p>
+      : <p className="discord-server-panel__warning discord-announcement__warning" aria-hidden="true">{" "}</p>}
+    <TemplateTextField
+      label={text.announcementText}
+      hint={text.announcementTextHint}
+      value={draft.value.announcementText}
+      onChange={(announcementText) => {
+        onUserAction();
+        setSaved(false);
+        setSaveError(undefined);
+        draft.setValue((current) => ({ ...current, announcementText }));
+      }}
+      maxLength={2000}
+      variables={variables}
+      preview={preview}
+      previewLabel={text.announcementPreview}
+      previewSpeaker={text.announcementPreviewSpeaker}
+      previewEmptyText={text.announcementPreviewEmpty}
+      messages={text.announcementTemplateMessages}
+      minRows={3}
+      disabled={controlsDisabled}
+      required={draft.value.announcementEnabled}
+    />
+    <div className="discord-announcement__status" role="status" aria-live="polite">
+      <StatusLed state={statusState} label={text.announcementSection} dotOnly />
+      <span>{statusText}</span>
+    </div>
+    <SaveStatus
+      persistent
+      dirty={draft.dirty}
+      pending={pending || saving}
+      saved={saved}
+      {...(saveError === undefined ? {} : { error: saveError })}
+      saveDisabled={saveDisabled}
+      saveLabel={text.save}
+      discardLabel={text.discard}
+      savedLabel={text.announcementSaved}
+      pendingLabel={text.save}
+      onSave={() => { void save(); }}
+      onDiscard={discard}
+    />
+    <ConfirmDialog
+      opened={guard.confirmOpen}
+      title={navigationLabels.unsavedChangesTitle}
+      description={navigationLabels.unsavedChangesDescription}
+      confirmLabel={navigationLabels.discardAndSwitch}
+      cancelLabel={navigationLabels.continueEditing}
+      alternative={{ label: navigationLabels.saveAndSwitch, onClick: () => { void guard.saveAndSwitch(); } }}
+      onConfirm={guard.discardAndSwitch}
+      onCancel={guard.continueEditing}
+      pending={guard.saving || pending}
+      {...(guard.saveError === undefined ? {} : { error: guard.saveError })}
+      danger
     />
   </Section>;
 }
@@ -530,6 +780,18 @@ function DiscordServerPanel({ channelId, language = "de", canManage = false }: M
         onUserAction={dismissCallbackFeedback}
         onPreview={previewMappings}
         onSave={saveMappings}
+      />
+      : null}
+
+    {server !== undefined
+      ? <DiscordAnnouncementSettings
+        channelId={channelId}
+        server={server}
+        canManage={canManage}
+        pending={pending}
+        text={text}
+        navigationLabels={navigationLabels}
+        onUserAction={dismissCallbackFeedback}
       />
       : null}
 

@@ -1,5 +1,5 @@
 import { readBoundedJsonResponse } from "../../contract";
-import type { DiscordServerConnectionState, DiscordServerRole } from "../contracts";
+import { isDiscordSnowflake, type DiscordServerConnectionState, type DiscordServerRole, type DiscordTextChannel } from "../contracts";
 
 declare global {
   interface Env {
@@ -187,7 +187,7 @@ export const exchangeDiscordServerCode = async (
   return { guildId };
 };
 
-export type DiscordApiMethod = "GET" | "PUT" | "DELETE";
+export type DiscordApiMethod = "GET" | "POST" | "PUT" | "DELETE";
 
 export const discordApiRequest = async <Value = unknown>(
   environment: DiscordEnvironment,
@@ -231,6 +231,27 @@ export const discordApiRequest = async <Value = unknown>(
   }
   if (response.status === 204 || response.headers.get("Content-Length") === "0") return undefined;
   return await readBoundedJsonResponse<Value>(response);
+};
+
+export const listDiscordTextChannels = async (
+  environment: DiscordEnvironment,
+  guildId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<DiscordTextChannel[]> => {
+  const value = await discordApiRequest(
+    environment,
+    "GET",
+    `/guilds/${encodeURIComponent(guildId)}/channels`,
+    undefined,
+    undefined,
+    fetcher,
+  );
+  if (!Array.isArray(value)) throw new Error("Discord channel response was invalid.");
+  return value.flatMap((entry): DiscordTextChannel[] => {
+    if (!isRecord(entry) || typeof entry.id !== "string" || !isDiscordSnowflake(entry.id) || typeof entry.name !== "string" ||
+        (entry.type !== 0 && entry.type !== 5)) return [];
+    return [{ id: entry.id, name: entry.name, type: entry.type }];
+  });
 };
 
 const discordApiGet = async <Value>(
@@ -317,6 +338,24 @@ const parseDiscordRoles = (value: unknown): DiscordServerRole[] | null => {
       : [];
   });
   return roles.length === value.length ? roles : null;
+};
+
+export const listDiscordGuildRoles = async (
+  environment: DiscordEnvironment,
+  guildId: string,
+  fetcher: typeof fetch = fetch,
+): Promise<DiscordServerRole[]> => {
+  const value = await discordApiRequest(
+    environment,
+    "GET",
+    `/guilds/${encodeURIComponent(guildId)}/roles`,
+    undefined,
+    undefined,
+    fetcher,
+  );
+  const roles = parseDiscordRoles(value);
+  if (roles === null) throw new Error("Discord role response was invalid.");
+  return roles;
 };
 
 export const discordSelectableRoles = (roles: readonly DiscordServerRole[], guildId: string): DiscordServerRole[] =>

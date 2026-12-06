@@ -2,9 +2,10 @@ import { Hono, type Context } from "hono";
 
 import { canManage } from "../../contracts/values";
 import type { ModuleRouteEnvironment } from "../contract";
-import type { DiscordRoleMappings, DiscordServerRole } from "./contracts";
+import type { DiscordAnnouncementStatus, DiscordRoleMappings, DiscordServerRole } from "./contracts";
 import {
   discordSelectableRoles,
+  listDiscordTextChannels,
   readDiscordGuildState,
   DiscordRequestError,
   isDiscordConfigured,
@@ -17,12 +18,14 @@ import {
   saveDiscordRoleMappings,
 } from "./repository";
 import { discordSettingsSchema } from "./contracts";
+import { DISCORD_ANNOUNCEMENT_STATUS_KEY, publicDiscordAnnouncementStatus } from "./announcement";
 
 const loadChannelModules = () => import("../../worker/db/channel-modules");
 const loadTokenLock = () => import("../../worker/discord/token-lock");
 const loadEventLog = () => import("../../worker/event-log");
 
 interface DiscordChannelObjectRpc {
+  readModuleStorageValue?: (moduleId: string, key: string) => Promise<unknown>;
   discordChannelState: () => Promise<{
     teardown: boolean;
     disconnecting: boolean;
@@ -84,13 +87,18 @@ const parseMappings = (body: RequestBody | null): { guildId: string; mappings: D
 };
 
 const withNoStore = (context: RouteContext): void => { context.header("Cache-Control", "no-store"); };
+const readAnnouncementStatus = async (environment: ModuleRouteEnvironment["Bindings"], channelId: string): Promise<DiscordAnnouncementStatus | null> => {
+  const object = discordObject(environment, channelId);
+  const value = await object.readModuleStorageValue?.("discord", DISCORD_ANNOUNCEMENT_STATUS_KEY);
+  return publicDiscordAnnouncementStatus(value);
+};
 
 const discordServerRoutes = new Hono<ModuleRouteEnvironment>();
 
 discordServerRoutes.get("/server", async (context) => {
   withNoStore(context);
   if (!isDiscordConfigured(context.env)) {
-    return context.json({ configured: false, connection: null, mappings: { vip: null, moderator: null }, state: "not_available", guildName: null, roles: [], rolesAvailable: false, botHighestRolePosition: null, teardown: false, disconnecting: false, teardownRemaining: 0, locked: false, globalTokenLocked: false, chatHintEnabled: true, hintSettingsRevision: 0 });
+    return context.json({ configured: false, connection: null, mappings: { vip: null, moderator: null }, state: "not_available", guildName: null, roles: [], rolesAvailable: false, channels: [], channelsAvailable: false, announcementStatus: null, botHighestRolePosition: null, teardown: false, disconnecting: false, teardownRemaining: 0, locked: false, globalTokenLocked: false, chatHintEnabled: true, hintSettingsRevision: 0 });
   }
   const channelId = channel(context);
   const [connection, mappings] = await Promise.all([
@@ -107,7 +115,8 @@ discordServerRoutes.get("/server", async (context) => {
         if (settings.success) chatHintEnabled = settings.data.chatHintEnabled;
       } catch { /* Keep the module default for a malformed row. */ }
     }
-    return context.json({ configured: true, connection: null, mappings, state: "not_connected", guildName: null, roles: [], rolesAvailable: false, botHighestRolePosition: null, teardown: false, disconnecting: false, teardownRemaining: 0, locked: false, globalTokenLocked: false, chatHintEnabled, hintSettingsRevision: stored?.settingsRevision ?? 0 });
+    const announcementStatus = await readAnnouncementStatus(context.env, channelId);
+    return context.json({ configured: true, connection: null, mappings, state: "not_connected", guildName: null, roles: [], rolesAvailable: false, channels: [], channelsAvailable: false, announcementStatus, botHighestRolePosition: null, teardown: false, disconnecting: false, teardownRemaining: 0, locked: false, globalTokenLocked: false, chatHintEnabled, hintSettingsRevision: stored?.settingsRevision ?? 0 });
   }
   const object = discordObject(context.env, channelId);
   const channelModules = await loadChannelModules();
@@ -115,6 +124,7 @@ discordServerRoutes.get("/server", async (context) => {
     object.discordChannelState(),
     channelModules.getChannelModuleForChannel(context.env.DB, channelId, "discord"),
   ]);
+  const announcementStatus = publicDiscordAnnouncementStatus(await object.readModuleStorageValue?.("discord", DISCORD_ANNOUNCEMENT_STATUS_KEY));
   let chatHintEnabled = true;
   if (stored !== null) {
     try {
@@ -128,6 +138,7 @@ discordServerRoutes.get("/server", async (context) => {
     return context.json({
       configured: true, connection, mappings, state: "could_not_check", guildName: null,
       roles: discordSelectableRoles(cachedRoles, connection.guildId), rolesAvailable: cachedRoles.length > 0,
+      channels: [], channelsAvailable: false, announcementStatus,
       botHighestRolePosition: null, ...locks, chatHintEnabled, hintSettingsRevision: stored?.settingsRevision ?? 0,
     });
   }
@@ -142,6 +153,7 @@ discordServerRoutes.get("/server", async (context) => {
     }
     return context.json({
       configured: true, connection, mappings, state: "could_not_check", guildName: null, roles: [], rolesAvailable: false,
+      channels: [], channelsAvailable: false, announcementStatus,
       botHighestRolePosition: null, ...locks, chatHintEnabled, hintSettingsRevision: stored?.settingsRevision ?? 0,
     });
   }
@@ -157,6 +169,14 @@ discordServerRoutes.get("/server", async (context) => {
       latestConnection.connectedAt === connection.connectedAt) {
     await object.cacheDiscordRoleNames(connection.guildId, connection.connectedAt, result.roles);
   }
+  let channels: Awaited<ReturnType<typeof listDiscordTextChannels>> = [];
+  let channelsAvailable = false;
+  if (result.guild !== null) {
+    try {
+      channels = await listDiscordTextChannels(context.env, connection.guildId);
+      channelsAvailable = true;
+    } catch { /* Role status remains useful when the channel list cannot be loaded. */ }
+  }
   return context.json({
     configured: true,
     connection,
@@ -165,11 +185,20 @@ discordServerRoutes.get("/server", async (context) => {
     guildName: result.guild?.name ?? null,
     roles: result.guild === null ? [] : discordSelectableRoles(result.roles, connection.guildId),
     rolesAvailable: result.guild !== null,
+    channels,
+    channelsAvailable,
+    announcementStatus,
     botHighestRolePosition: result.botHighestRolePosition,
     ...locks,
     chatHintEnabled,
     hintSettingsRevision: stored?.settingsRevision ?? 0,
   });
+});
+
+discordServerRoutes.get("/server/announcement-status", async (context) => {
+  withNoStore(context);
+  if (!isDiscordConfigured(context.env)) return context.json({ status: null });
+  return context.json({ status: await readAnnouncementStatus(context.env, channel(context)) });
 });
 
 discordServerRoutes.post("/server/oauth/start", async (context) => {

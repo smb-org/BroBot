@@ -18,6 +18,8 @@ const discordBot = {
   avatar: null,
 };
 const guildId = "990000000000000101";
+const announcementChannelId = "990000000000000151";
+const announcementNewsChannelId = "990000000000000152";
 const guild = {
   id: guildId,
   name: "Lantern Harbor",
@@ -156,6 +158,14 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === `/api/v10/guilds/${guildId}/roles` && request.method === "GET") {
     json(response, 200, roles);
+    return;
+  }
+  if (url.pathname === `/api/v10/guilds/${guildId}/channels` && request.method === "GET") {
+    json(response, 200, [
+      { id: announcementChannelId, type: 0, name: "live-announcements", position: 0, parent_id: null, permission_overwrites: [] },
+      { id: announcementNewsChannelId, type: 5, name: "news", position: 1, parent_id: null, permission_overwrites: [] },
+      { id: "990000000000000153", type: 2, name: "voice-lobby", position: 2, parent_id: null, permission_overwrites: [] },
+    ]);
     return;
   }
   const memberMatch = new RegExp(`^/api/v10/guilds/${guildId}/members/([0-9]{1,20})$`, "u").exec(url.pathname);

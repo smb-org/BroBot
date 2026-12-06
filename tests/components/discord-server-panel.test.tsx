@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   readDiscordServer: vi.fn(),
   saveDiscordMappings: vi.fn(),
   previewDiscordMappings: vi.fn(),
+  readDiscordChatHint: vi.fn(),
+  saveDiscordSettings: vi.fn(),
 }));
 
 vi.mock("../../src/modules/discord/panel/service", () => mocks);
@@ -28,6 +30,9 @@ const serverRead = (channelId: string, guildId = "990000000000000121", vipRole: 
     { id: "990000000000000124", name: "Moonlit Crew", position: 3, permissions: "0", managed: false },
   ],
   rolesAvailable: true,
+  channels: [{ id: "990000000000000151", name: "live-announcements", type: 0 }],
+  channelsAvailable: true,
+  announcementStatus: null,
   botHighestRolePosition: 5,
   teardown: false,
   disconnecting: false,
@@ -40,7 +45,7 @@ const serverRead = (channelId: string, guildId = "990000000000000121", vipRole: 
 
 afterEach(cleanup);
 
-/** The role-mapping section comes first; the chat-hint section has its own Save button below it. */
+/** The role-mapping section comes first, before announcement and chat-hint settings. */
 const mappingSaveButton = (): HTMLElement => {
   const [button] = screen.getAllByRole("button", { name: "Save" });
   if (button === undefined) throw new Error("The role-mapping Save button is missing.");
@@ -51,7 +56,28 @@ beforeEach(() => {
   mocks.readDiscordServer.mockReset().mockImplementation((channelId: string) => Promise.resolve(serverRead(channelId)));
   mocks.saveDiscordMappings.mockReset().mockResolvedValue({ mappings: { vip: "990000000000000122", moderator: null } });
   mocks.previewDiscordMappings.mockReset().mockResolvedValue({ gain: { count: 0, roleName: "" }, lose: [] });
-  mocks.request.mockReset();
+  mocks.readDiscordChatHint.mockReset().mockResolvedValue({
+    settings: {
+      chatHintEnabled: true,
+      announcementEnabled: false,
+      announcementChannelId: null,
+      announcementPingRoleId: null,
+      announcementText: "We're live with {title} – {game}! Come watch: {discord.stream_url}",
+    },
+    revision: 1,
+    variables: [],
+  });
+  mocks.saveDiscordSettings.mockReset().mockResolvedValue({
+    settings: {
+      chatHintEnabled: true,
+      announcementEnabled: false,
+      announcementChannelId: null,
+      announcementPingRoleId: null,
+      announcementText: "We're live with {title} – {game}! Come watch: {discord.stream_url}",
+    },
+    revision: 2,
+  });
+  mocks.request.mockReset().mockResolvedValue({ status: null });
 });
 
 afterEach(() => {
@@ -183,7 +209,7 @@ describe("Discord server status panel", () => {
     })).toBeInTheDocument();
     expect(await screen.findByText("No Discord server connected")).toBeInTheDocument();
     expect(mocks.saveDiscordMappings).toHaveBeenCalledTimes(1);
-    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(2);
   });
 
   it("blocks mapping saves when a conflict reload fails and retries with fresh mappings", async () => {
@@ -203,7 +229,7 @@ describe("Discord server status panel", () => {
       selector: ".discord-server-panel__message",
     })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
     expect(await screen.findByText("Moonlit Cove")).toBeInTheDocument();

@@ -1411,6 +1411,14 @@ export class ChannelObject extends DurableObject<Env> {
     }));
   }
 
+  public ownsDiscordReconcileMutation(token: string): Promise<boolean> {
+    return Promise.resolve(this.ctx.storage.transactionSync(() => {
+      this.ensureDiscordSchema();
+      const barrier = readDiscordReconcileMutationBarrier(this.ctx.storage.sql);
+      return barrier?.token === token && barrier.expiresAt > Date.now();
+    }));
+  }
+
   public async endDiscordReconcileMutation(token: string): Promise<void> {
     const ended = this.ctx.storage.transactionSync(() => {
       this.ensureDiscordSchema();
@@ -5309,6 +5317,9 @@ export class ChannelObject extends DurableObject<Env> {
     const handler = `module:${moduleId}:${registration.key}`;
     const context: ModuleAlarmContext = {
       DB: this.env.DB,
+      beginDiscordReconcileMutation: () => this.beginDiscordReconcileMutation(),
+      ownsDiscordReconcileMutation: (token) => this.ownsDiscordReconcileMutation(token),
+      endDiscordReconcileMutation: (token) => this.endDiscordReconcileMutation(token),
       ...(moduleId === "raid" ? {
         recoverShoutoutDiagnostic: (idempotencyKey) => this.writePendingRaidShoutoutDiagnostic(idempotencyKey),
         sendShoutout: async (

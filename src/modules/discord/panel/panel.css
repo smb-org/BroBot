@@ -65,6 +65,55 @@
   gap: var(--s4);
 }
 
+.discord-announcement__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--s2);
+  margin-block-start: var(--s2);
+}
+
+.discord-announcement__warning {
+  box-sizing: border-box;
+  height: var(--discord-server-message-height);
+  min-height: var(--discord-server-message-height);
+  margin-block: var(--s1) 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discord-announcement__status {
+  display: flex;
+  min-height: var(--discord-server-message-height);
+  align-items: center;
+  gap: var(--s2);
+  margin-block: var(--s3);
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.25rem;
+}
+
+.discord-announcement__status > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.discord-announcement .ui-template-text-field__helper-row {
+  box-sizing: border-box;
+  height: var(--discord-server-message-height);
+  min-height: var(--discord-server-message-height);
+  overflow: hidden;
+  flex-wrap: nowrap;
+}
+
+.discord-announcement .ui-template-text-field__helper-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .discord-server-panel__warning {
   color: var(--warn);
 }

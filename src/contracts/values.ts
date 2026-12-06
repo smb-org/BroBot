@@ -357,6 +357,7 @@ export const EVENT_CODES = [
   "temp_vips.classified",
   "temp_vips.expire_reminder",
   "discord.chat_hint_sent",
+  "discord.announcement.failed",
   "discord.disconnect_finished",
   "discord.disconnect_given_up",
   "discord.mapping_changed",

@@ -1,4 +1,4 @@
-import type { DiscordRoleMappings, DiscordServerConnection, DiscordServerConnectionState, DiscordServerRole } from "../contracts";
+import type { DiscordAnnouncementStatus, DiscordRoleMappings, DiscordServerConnection, DiscordServerConnectionState, DiscordServerRole, DiscordSettings, DiscordTextChannel } from "../contracts";
 
 const route = (channelId: string, part: string): string =>
   `/api/channels/${encodeURIComponent(channelId)}/modules/discord/${part}`;
@@ -36,6 +36,9 @@ export interface DiscordServerRead {
   guildName: string | null;
   roles: DiscordServerRole[];
   rolesAvailable: boolean;
+  channels: DiscordTextChannel[];
+  channelsAvailable: boolean;
+  announcementStatus: DiscordAnnouncementStatus | null;
   botHighestRolePosition: number | null;
   teardown: boolean;
   disconnecting: boolean;
@@ -60,12 +63,13 @@ export interface DiscordMappingPreview {
 export const previewDiscordMappings = (channelId: string, guildId: string, mappings: DiscordRoleMappings): Promise<DiscordMappingPreview> =>
   request<DiscordMappingPreview>(channelId, "server/mappings/preview", "POST", { guildId, ...mappings });
 
-export const saveDiscordChatHint = (channelId: string, chatHintEnabled: boolean, revision: number): Promise<{
-  settings: { chatHintEnabled: boolean };
+export const saveDiscordSettings = (channelId: string, settings: DiscordSettings, revision: number): Promise<{
+  settings: DiscordSettings;
   revision: number;
-}> => request(channelId, "settings", "PATCH", { settings: { chatHintEnabled }, revision });
+}> => request(channelId, "settings", "PATCH", { settings, revision });
 
 export const readDiscordChatHint = (channelId: string, signal?: AbortSignal): Promise<{
-  settings: { chatHintEnabled: boolean };
+  settings: DiscordSettings;
   revision: number;
+  variables: { name: string; value: number; description: string }[];
 }> => request(channelId, "settings", "GET", undefined, signal);
