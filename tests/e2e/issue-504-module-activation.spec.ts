@@ -471,6 +471,28 @@ test("shows active dependents when another manager enables Slot first (protects=
   expect(api.toggleRequests).toEqual(["points"]);
 });
 
+test("explains a missing Discord app when enabling the Discord module (protects=the discord_not_available 503 shows the localized set-up hint instead of the generic failure at desktop and mobile widths; fails_when=the toast is generic, missing or the switch turns on; no_claim=the worker deciding whether Discord is configured)", async ({ page }, testInfo) => {
+  const api = await mockDashboard(page, [...moduleStates(false, false), moduleState("discord", false)]);
+  await page.route(`**/api/channels/${channelId}/modules/discord`, (route) => route.request().method() === "PATCH"
+    ? route.fulfill(json({ error: "discord_not_available" }, 503))
+    : route.fallback());
+  mkdirSync("test-results/issue-762-ui", { recursive: true });
+
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/channels/${channelId}/modules?lang=de`);
+    await page.getByRole("switch", { name: "Discord: Aus" }).click();
+    await expect(page.getByText("Discord ist auf diesem Server nicht eingerichtet. Hinterlege zuerst die Zugangsdaten der Discord-App.")).toBeVisible();
+    await expect(page.getByText("Die Änderung ist fehlgeschlagen.")).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Discord: Aus" })).not.toBeChecked();
+    await waitForWebFonts(page);
+    await page.screenshot({
+      path: `test-results/issue-762-ui/discord-unavailable-${String(viewport.width)}x${String(viewport.height)}-repeat-${String(testInfo.repeatEachIndex)}.png`,
+    });
+  }
+  expect(api.toggleRequests).toEqual([]);
+});
+
 test.describe("English dashboard locale", () => {
   test.use({ locale: "en-US" });
 
