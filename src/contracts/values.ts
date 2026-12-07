@@ -545,6 +545,7 @@ export type ApiErrorCode =
   | "module_management_denied"
   | "module_unknown"
   | "module_not_configured"
+  | "discord_not_available"
   | "module_disabled"
   | "module_settings_invalid"
   | "module_settings_changed_concurrently"
